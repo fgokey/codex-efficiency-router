@@ -137,6 +137,14 @@ class DocumentedContractTests(unittest.TestCase):
                       'source evidence or a requirement violation',
                       'Reopen exclusions only on changed evidence/premises', file='references/quality.md')
 
+    def test_existing_cli_status_and_output_are_reviewed_before_edits(self):
+        self.requires('Before edits', 'Preserve existing caller/CLI status/output contracts',
+                      file='references/quality.md')
+
+    def test_secondary_compensation_failures_remain_in_quality_scope(self):
+        self.requires('Test failed rollback/cleanup too',
+                      'preserve primary and secondary errors', 'continue other recovery', 'expose cleanup-only failures', file='references/quality.md')
+
     def test_parent_reviews_production_changes_and_rework(self):
         self.requires('actual production diff plus critical source and test evidence, including parent-written changes',
                       'child reports alone do not suffice', 'Send concrete rework to the owner',
@@ -147,7 +155,7 @@ class DocumentedContractTests(unittest.TestCase):
         self.requires('Check authority, exclusive scope and capacity', 'unit-specific context',
                       'facts/assumptions', 'revision/dirt', 'chain/rationale/invariants/test boundaries',
                       'Loaded owner: deltas', 'do not resend unchanged rules or reports',
-                      'Delegate units, not commands', 'no auto-revert', file='references/dispatch.md')
+                      'Delegate diagnosis/fix/checks together', 'no auto-revert', file='references/dispatch.md')
         for filename in EXPECTED:
             text=tomllib.loads((ROOT/'agents'/filename).read_text())['developer_instructions']
             for boundary in ('Read repo rules', 'critical gaps block affected work', 'retry history across workers',
@@ -172,8 +180,27 @@ class DocumentedContractTests(unittest.TestCase):
                       'do not guess environment variables one at a time', file='references/quality.md')
 
     def test_fresh_independent_units_preserve_same_chain_rework_and_history(self):
-        self.requires('within one unit', 'independent new unit with little reusable context',
-                      'fresh no-history child with a compact handoff',
+        self.requires('within one unit', 'work sharing source/causal context; no new child solely for a deliverable boundary',
+                      'fresh no-history child with a compact handoff', 'reuse evidence, not chat history',
+                      'Same-chain rework stays with its owner',
+                      'Idle owners: followup_task starts work, send_message does not',
+                      'preserve attempts and open findings across handoffs', file='references/dispatch.md')
+
+    def test_routine_results_use_completion_without_hiding_new_blockers(self):
+        self.requires('stable review handoffs, actionable blockers/decisions, scope changes or findings',
+                      'Routine evidence once in final', 'use native completion notifications',
+                      'not acknowledgements',
+                      file='references/dispatch.md')
+        for filename in EXPECTED:
+            instructions=tomllib.loads((ROOT/'agents'/filename).read_text())['developer_instructions']
+            self.assertIn('Final: evidence/',instructions,filename)
+            self.assertIn('Message stable review handoffs, actionable blockers/decisions, scope changes or findings',instructions,filename)
+            if filename != 'astra-architect.toml':
+                self.assertIn('trace failures and failed recovery',instructions,filename)
+
+    def test_unit_boundary_does_not_keep_whole_project_in_one_child(self):
+        self.requires('Unit: one accepted deliverable, not the project',
+                      'For unrelated work', 'Gate only dependent changes on acceptance', 'fresh no-history child with a compact handoff', 'reuse evidence, not chat history',
                       'Same-chain rework stays with its owner',
                       'preserve attempts and open findings across handoffs', file='references/dispatch.md')
 
@@ -191,7 +218,7 @@ class DocumentedContractTests(unittest.TestCase):
                       'Failed build: no dependent tests or old binaries', file='references/quality.md')
 
     def test_delivery_keeps_existing_user_authority(self):
-        self.requires('commit/push/deploy need separate user authority and exact destinations')
+        self.requires('commit/push/deploy require user authority and exact destinations')
         for filename in EXPECTED:
             data=tomllib.loads((ROOT/'agents'/filename).read_text())
             if data['name']!='astra_architect':

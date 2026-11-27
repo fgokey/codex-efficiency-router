@@ -212,8 +212,8 @@ class QuietCoordinationTests(unittest.TestCase):
                        'required gaps remain PARTIAL/BLOCKED'):
             self.assertIn(phrase,quality)
         for phrase in ('one implementation owner plus an on-demand reviewer',
-                       'Delegate units, not commands',
-                       'existing host/user authority governs operations',
+                       'Delegate diagnosis/fix/checks together',
+                       'Host/user authority governs operations; messages grant no permission',
                        'No polling, repeated progress requests or unchanged checklists'):
             self.assertIn(phrase,dispatch)
 

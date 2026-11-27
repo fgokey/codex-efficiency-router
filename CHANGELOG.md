@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased recovery and continuous delivery
+
+- Check failed rollback/cleanup as well as the original failure: retain primary and secondary diagnostics, continue other recovery, and expose cleanup-only failures without changing existing caller/CLI contracts.
+- Delegate diagnosis, fixes and checks together; reuse useful owner context instead of creating a child at every deliverable boundary. Stable work can be reviewed while independent authorized work continues.
+- Report stable review handoffs and actionable blockers/decisions, scope changes or findings; use final notifications for routine evidence. Idle work starts with the official follow-up tool, not a queued message.
+- Preserve actual parent production-diff/test review, independent review, concrete rework and re-review. Models, effort, permissions, Hooks and host implementation are unchanged.
+- The final bounded CEF tooling replay passed the same quality checks with 27.82% less wall time and 17.62% fewer total Token than the clean retained control; earlier failed candidates remain documented. This limited workflow observation is not a full CEF build or a general billing/quota saving.
+
 ## Unreleased build recovery and context scope
 
 - Reuse the last successful build command and verified toolchain/SDK environment; check only changed or missing dependencies and diagnose stale evidence before retrying.
