@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-efficiency-router",
   "version": "0.8.5",
-  "description": "Quality-gated Codex routing with explicit native write guardrails and scoped verification.",
+  "description": "Quality-gated Codex workflow with optional exposed spawn pin checks.",
   "repository": "https://github.com/fgokey/codex-efficiency-router",
   "license": "MIT",
   "extensions": {

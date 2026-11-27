@@ -26,10 +26,13 @@
   "sol_compatibility_binding": {
     "role": "sol_engineer",
     "model": "gpt-6.1-sol",
-    "effort": "medium",
+    "effort": "high",
     "purpose": "owned installation migration alias, not a separate model selection"
   },
-  "retired_sol_models": ["gpt-6-sol", "gpt-5.6-sol"],
+  "retired_sol_models": [
+    "gpt-6-sol",
+    "gpt-5.6-sol"
+  ],
   "principles": [
     "quality_is_a_hard_constraint",
     "one_agent_by_default",
@@ -58,15 +61,12 @@
     "no_silent_unsupported_effort_mapping",
     "write_authority_before_local_shortcuts",
     "astra_leaf_and_readonly_roles_no_local_mutation",
-    "astra_root_default_readonly_single_bounded_repair_unit_exception",
-    "strict_guard_disables_astra_patch_exception",
     "retry_exhaustion_does_not_disable_readonly_diagnosis",
     "existing_edits_preserved_for_owner_review",
     "bounded_output_envelope_before_batch_reads",
     "model_roundtrips_are_budgeted_even_with_cached_input",
     "tool_discovery_reused_until_invalidation",
     "worker_monitoring_uses_backoff_and_delta_cursors",
-    "scoped_repair_binding_reused_until_invalidation",
     "forward_mutation_is_separate_from_destructive_recovery",
     "policy_denial_stops_equivalent_replay",
     "parent_reviews_complete_diff_validation_and_blocking_findings",
@@ -75,8 +75,6 @@
     "loss_requires_preserved_effects_or_supported_recovery",
     "review_findings_trace_changed_behavior_or_requirements",
     "long_command_continuation_owned_by_executor",
-    "exact_model_identity_for_pins_observations_and_owner_reuse",
-    "legacy_fallback_requires_confirmed_unavailability_and_exact_binding",
     "workload_evidence_distinguishes_luna_high_code_from_medium_data_transform",
     "sol61_only_no_retired_sol_pin_fallback_or_reuse",
     "outer_yield_covers_bounded_native_waits",
@@ -118,32 +116,8 @@
     "qualified_sol_failure_without_parent_admission"
   ],
   "astra_admission_scope": "every new diagnosis/review/delegated unit, including retained Astra; root model and local reasoning stay unchanged; no prior failed trial or per-unit user approval required; explicit user Astra pin respects prerequisites and precedes cheap checks",
-  "astra_write_exception": {
-    "operation": "one bounded local repair unit; multiple code/test patches within retained attempt ceiling",
-    "actor": "root Astra only; leaves and read-only roles excluded",
-    "trigger": "two qualified same-signature implementation/capability/unexplained executor failures or material critical-context handoff loss",
-    "required": [
-      "user_authorized",
-      "exact_scope",
-      "target_is_current_task_workspace",
-      "exclusive_ownership_and_safe_boundary",
-      "verification_defined",
-      "no_other_active_writer",
-      "no_prior_completed_exception_unit",
-      "strict_guard_not_observed_active",
-      "prerequisites_ready",
-      "current_capability_and_effort_sufficient",
-      "absolute_attempt_ceiling_not_exhausted"
-    ],
-    "excluded": [
-      "arbitrary_shell",
-      "format_build_or_side_effecting_test",
-      "git_publish_or_deploy"
-    ],
-    "missing_evidence": "reuse_delegate_defer_or_block"
-  },
   "version": "0.8.5",
-  "purpose": "Offline policy reference, not a Codex runtime config or a live dispatcher",
+  "purpose": "Offline routing/quality examples, not a live dispatcher or authorization service; official configuration and permissions govern runtime",
   "budgets": {
     "core_skill_bytes": 5200,
     "discovery_description_characters": 180,
@@ -184,13 +158,6 @@
     "roundtrip": "act only on changed state or a due checkpoint; batch bounded independent checks",
     "worker_progress": "after two unchanged snapshots read one saved-offset delta, then back off until change or due; no overlapping tails, status nudges or short polls",
     "search_limits": "rg -m and line counts limit each file's matches or lines, not total bytes"
-  },
-  "mutation_admission": {
-    "writer_binding": "parent verifies current agent/session host-observed model, effort, role, permission and owner once per scoped repair unit; same-session reuse until those fields change or contradictory evidence appears; real resume voids release, returns read-only, then parent checks new host binding and sends a separate release; resumed model may change",
-    "repair_unit": "implementation, source/build config, formatting, targeted tests and self-check need no per-command reauthorization",
-    "separate_units": "binary copy, runtime/permission config, deployment and destructive recovery remain separately bounded",
-    "policy_denial": "stop exact or equivalent replay until a supported permission change",
-    "approval_never": "approval=never alone is not a manual-action boundary"
   },
   "effort_policy": {
     "installation_default": "auto",

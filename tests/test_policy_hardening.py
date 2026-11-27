@@ -13,7 +13,7 @@ class PolicyHardeningTests(unittest.TestCase):
     def test_no_subagents_is_causal_with_available_routes(self):
         # Removing only the opt-out must change the outcome: no fallback can mask it.
         cases = [(S(), "luna", False), (S(risk=3, uncertainty=3), "terra", False),
-                 (S(force_astra=True), "sol", True)]
+                 (S(force_astra=True, very_complex=True, sol61_unsuitable_reason="conflicting ownership invariants"), "sol", True)]
         for signals, current, sufficient in cases:
             args = dict(current_lane=current, current_sufficient=sufficient,
                         host_supports_routing=True, available_lanes=("sol", "astra"),

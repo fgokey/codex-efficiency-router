@@ -28,8 +28,8 @@ class Profile:
     def __post_init__(self) -> None:
         if self.mode not in MODES or type(self.allow_low) is not bool or type(self.legacy) is not bool:
             raise ValueError("invalid installation profile")
-        if self.host_mode not in HOST_MODES or (self.host_mode == "compat" and self.allow_low):
-            raise ValueError("invalid host mode or automatic low in compat")
+        if self.host_mode not in HOST_MODES:
+            raise ValueError("invalid host mode")
         if self.mode == "fixed" and self.allow_low:
             raise ValueError("automatic low requires auto or adaptive policy")
 
@@ -46,8 +46,7 @@ def from_manifest(data: dict) -> Profile:
         raise ValueError("unknown profile schema")
     host_mode = data.get("host_mode", "full")
     if (data.get("profile_schema") == 3 and "host_mode" not in data
-            or host_mode != "full" and data.get("profile_schema") != 3
-            or host_mode == "compat" and "subagent_defaults" in data):
+            or host_mode != "full" and data.get("profile_schema") != 3):
         raise ValueError("invalid host mode manifest")
     if "mode" not in data and "allow_low" not in data:
         if "profile_schema" in data:
@@ -83,37 +82,6 @@ def render_payload(payload: dict[str, bytes], profile: Profile) -> dict[str, byt
     if MARKER.findall(text) != [("fixed", "disabled")]:
         raise ValueError("source must contain exactly one canonical fixed installation marker")
     output[CORE_KEY] = MARKER.sub(profile.marker, text).encode("utf-8")
-    if profile.host_mode == "compat":
-        prefix = output[CORE_KEY].decode("utf-8").split(profile.marker, 1)[0] + profile.marker + '\n\n'
-        output = {k: v for k, v in output.items() if k in {
-            CORE_KEY, 'skill/agents/openai.yaml', 'skill/scripts/readonly_reader.py'}}
-        output[CORE_KEY] = (prefix + """Host mode: compat.
-
-At task start, check available host tools, existing permissions, read-only roles and Hook prohibitions. Report missing model/binding metadata as UNKNOWN; it does not block the current executor's already authorized work. Never authenticate configuration, directories, caller claims or old receipts as current identity.
-Explicit compatibility provides planning, context reduction and review. The current executor works only within existing host/user authority. No forced model delegation or model-based write restriction. No parent model change; no new write authority. Actual sandbox/read-only/Hook restrictions prevail; deployment/publication needs separate authority.
-Reuse loaded unchanged rules; fully read necessary new/changed rules. Prefer available bounded helpers; Python/Reader/completion_check are optional. If absent, use native bounded reads and appropriate validation within existing authority. Batch fitting independent reads; preserve every cursor/status/error. No full-file slicing/merging pages/files. Capture/select/count before output; JSON+CRLF+framing<=4KiB; retain successful results and retry failed/pending only. Unknown framing is an evidence gap.
-
-## Completion
-
-Requirements win. Before writes check scope, platforms/macros, consumers and validation. Use a faithful failure signal, meaningful negative cases and applicable repository checks; never weaken assertions. Review/integrate available work before waiting. Preserve attempts and disclose unrun checks, uncertainty and remaining work. Before final compare evidence with the actual user objective; a child ending does not complete the parent goal. Never claim model identity, Guard enforcement or Token savings without current proof.
-
-## Routing
-
-Do not activate full routing/admission references or create children to obtain missing identity.
-
-## Delegate
-
-Compatibility cannot release a prohibited executor. Stop affected work when actual host/user authority is insufficient; lack of model metadata alone is not a prohibition.
-
-## Handoff
-
-## Recovery
-
-## Context and reporting
-
-Report loaded CER version, explicit compat selection, host permissions and Guard evidence; gaps UNKNOWN.
-""").encode("utf-8")
-        return output
     for filename, (_, _, effort) in EXPECTED.items():
         key = "agents/" + filename
         source = output[key].decode("utf-8")

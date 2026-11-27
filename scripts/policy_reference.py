@@ -2,13 +2,36 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields
-from pathlib import Path
-import runpy
+import hashlib
+import re
 from typing import Literal
 
-_assignment_reader = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'hooks/readonly_reader.py'))
-assignment_boundary = _assignment_reader['assignment_boundary']
-assignment_policy_sha256 = _assignment_reader['assignment_policy_sha256']
+# Offline fixture vocabulary only. Nothing here reads the host or is installed as a tool.
+CONTROL_WORDS = {'continue': ('continue', '继续'), 'status': ('status', '状态'), 'stop': ('stop', '停止')}
+ASSIGNMENT_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+
+def assignment_policy_sha256() -> str:
+    """Version label for synthetic examples, never a runtime policy/identity receipt."""
+    return hashlib.sha256(b'CER offline assignment example v1').hexdigest()
+
+
+def assignment_pair_known(model: object, effort: object) -> bool:
+    from package import EXPECTED
+    models = {entry[1] for entry in EXPECTED.values()} | {'gpt-5.6-luna'}
+    return (isinstance(model, str) and model in models
+            and isinstance(effort, str) and effort in ASSIGNMENT_EFFORTS
+            and not (model in ('gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra') and effort == 'ultra'))
+
+
+def assignment_astra_admitted(signals: dict) -> bool:
+    prerequisites = ('spec_complete', 'authority_ready', 'environment_ready', 'observability_ready')
+    return (all(signals.get(key, True) is True for key in prerequisites)
+            and (signals.get('force_astra') is True or signals.get('cheap_check_available', False) is False)
+            and signals.get('very_complex') is True
+            and signals.get('reasoning_bound', True) is True
+            and isinstance(signals.get('sol61_unsuitable_reason'), str)
+            and bool(signals['sol61_unsuitable_reason'].strip()))
+
 
 Lane = Literal["local", "luna", "terra", "sol", "astra"]
 LANES = ("local", "luna", "terra", "sol", "astra")
@@ -70,7 +93,7 @@ class TaskSignals:
 def astra_admitted(s: TaskSignals) -> bool:
     """A parent judgment or explicit user pin still needs intact task prerequisites."""
     s.validate()
-    return _assignment_reader['assignment_astra_admitted'](asdict(s))
+    return assignment_astra_admitted(asdict(s))
 
 
 def choose_lane(s: TaskSignals) -> Lane:
@@ -133,6 +156,8 @@ def choose_dispatch(s: TaskSignals, *, current_lane: Lane, current_sufficient: b
     forbidden = s.no_subagents or (no_escalation and LANES.index(lane) > LANES.index(current_lane))
     if forbidden:
         return result("local" if current_sufficient else "blocked", "user routing constraint; quality floor retained")
+    if lane == "astra" and not astra_admitted(s):
+        return result("blocked", "Astra requires current parent very-complex and Sol61-unsuitable reasons")
     if current_lane == lane:
         if same_lane_reason == "none" or not benefit_clear:
             return result("local" if current_sufficient else "blocked",
@@ -146,3 +171,37 @@ def choose_dispatch(s: TaskSignals, *, current_lane: Lane, current_sufficient: b
     if current_sufficient and not s.force_astra:
         return result("local", "route unavailable; sufficient current agent retained")
     return result("blocked", "no verified sufficient route; do not silently downgrade")
+
+
+def assignment_boundary(*, recipient_id, model, effort, unit_id, purpose,
+                        scope=None, message=None, signals=None, prior=None, policy_sha256=None) -> dict:
+    """Synthetic evidence check only; never a live dispatch or permission gate."""
+    result = {'status': 'UNKNOWN', 'effective_purpose': purpose}
+    if not all(isinstance(value, str) and value for value in (recipient_id, model, effort, unit_id)):
+        return result
+    if not assignment_pair_known(model, effort):
+        return result
+    controls = CONTROL_WORDS
+    if purpose not in ('new_unit', *controls):
+        return result
+    if purpose in controls and message in controls[purpose]:
+        if not isinstance(scope, str) or not scope or not isinstance(prior, dict):
+            return result
+        expected = {'recipient_id': recipient_id, 'unit_id': unit_id, 'model': model, 'effort': effort,
+                    'scope_sha256': hashlib.sha256(scope.encode('utf-8')).hexdigest(),
+                    'policy_sha256': policy_sha256 or assignment_policy_sha256()}
+        if not all(isinstance(prior.get(key), str) and prior[key] for key in expected):
+            return result
+        fingerprint = prior.get('message_sha256')
+        if not isinstance(fingerprint, str) or re.fullmatch('[0-9a-f]{64}', fingerprint) is None:
+            return result
+        result['status'] = 'VERIFIED' if all(prior[key] == value for key, value in expected.items()) else 'MISMATCH'
+        return result
+    result['effective_purpose'] = 'new_unit'
+    if not isinstance(signals, dict):
+        return result
+    if model == 'gpt-6-astra' and not assignment_astra_admitted(dict(signals, force_astra=False)):
+        result['status'] = 'MISMATCH'
+        return result
+    result['status'] = 'READY'  # Configuration/effort still requires checking by the consumer.
+    return result

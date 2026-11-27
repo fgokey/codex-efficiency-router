@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased official-host workflow migration
+
+- Official Codex roles/defaults provide Sol61/high engineering and review; parent model and existing permissions stay unchanged.
+- Retire custom-host launch, private admission/completion requirements, database identity adapters and Reader receipts. Keep only owned startup recovery and optional exposed-request checks.
+- Public chat authorization/archival stays with official tools. Unknown metadata does not lock normal work; unobservable Astra reuse/rationale remains a disclosed workflow boundary.
+- Keep actual parent production-diff review, full failure-chain checks, explicit rework/re-review and early independent stable review. Scoped children use their role/task packet without reloading parent Router references.
+- Preserve legacy install/uninstall ownership, user customizations and backups; the historical host patch is not a required release input. Native observations and static tests do not prove universal anti-bypass or general speed/Token gains.
+
 ## Unreleased existing-flow fixes
 
 - Suppress unchanged completed reports while detecting revised final text and preserving errors.

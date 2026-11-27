@@ -24,134 +24,30 @@ GUARD=ROOT/'hooks/astra_write_guard.py'
 MODULE=runpy.run_path(str(GUARD))
 
 
-class NativeDispatchTests(unittest.TestCase):
-    def test_installed_schema3_full_policy_admits_sol61_high_and_rechecks_actual_effort(self):
-        import contextlib, io, sys
-        sys.path.insert(0,str(ROOT/'scripts'))
-        import manage
-        from package import resolve_targets, MANIFEST
-        project=self.root/'installed'
-        project.mkdir()
-        with contextlib.redirect_stdout(io.StringIO()):
-            manage.install(ROOT,'project',project)
-        self.policy,_,_=resolve_targets('project',project)
-        manifest=json.loads((self.policy/MANIFEST).read_text())
-        self.assertEqual((manifest['profile_schema'],manifest['host_mode']),(3,'full'))
-        reader=runpy.run_path(str(self.policy/'scripts/readonly_reader.py'))
-        execution={'effects':['write'],'permission':'workspace-write','role_read_only':False,'parent_released':True}
-        request=self.request(message=reader['EXECUTION_PREFIX']+json.dumps(execution)+'\nRELEASE current unit. Update owned fixture')
-        result=reader['assignment_preflight'](request,policy_sha256=reader['assignment_policy_sha256'](self.policy))
-        self.assertEqual(result['status'],'VERIFIED',result)
-        message=reader['assignment_message'](result,request['message'])
-        self.assertEqual(self.hook(text=message),{})
-        with self.connect() as db:db.execute("UPDATE threads SET reasoning_effort='medium' WHERE id='sol'")
-        self.assertEqual(self.hook(text=message)['hookSpecificOutput']['permissionDecision'],'deny')
+class PublicChatDispatchBoundaryTests(unittest.TestCase):
+    def test_public_chat_aliases_are_outside_native_spawn_matcher(self):
+        for name in ('send_message_to_thread', 'mcp__codex_app__send_message_to_thread',
+                     'mcp__codex_app.send_message_to_thread',
+                     'functions.mcp__codex_app__send_message_to_thread'):
+            self.assertNotIn(name, MODULE['DISPATCH_ALIASES'])
+            self.assertIsNone(re.fullmatch(MODULE['DISPATCH_MATCHER'], name))
 
-    def test_compat_policy_cannot_provide_full_native_admission(self):
-        import contextlib, io, sys
-        sys.path.insert(0,str(ROOT/'scripts'))
-        import manage
-        from package import resolve_targets
-        message=self.text(self.request())
-        project=self.root/'compat'
-        project.mkdir()
-        with contextlib.redirect_stdout(io.StringIO()):
-            manage.install(ROOT,'project',project,host_mode='compat')
-        self.policy,_,_=resolve_targets('project',project)
-        reader=runpy.run_path(str(self.policy/'scripts/readonly_reader.py'))
-        with self.assertRaisesRegex(ValueError,'full admission'):
-            reader['assignment_policy_sha256'](self.policy)
-        self.assertEqual(self.hook(text=message)['hookSpecificOutput']['permissionDecision'],'deny')
-
-    def setUp(self):
+    def test_public_chat_leaves_authorization_and_archival_to_official_tool(self):
         import sqlite3
-        self.sql = sqlite3
-        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.database = self.root / 'state_5.sqlite'
-        self.policy = ROOT / 'skills/codex-efficiency-router'
-        self.reader = runpy.run_path(str(ROOT / 'hooks/readonly_reader.py'))
-        with self.connect() as db:
-            db.execute('CREATE TABLE threads (id TEXT, model TEXT, reasoning_effort TEXT, source TEXT, '
-                       'thread_source TEXT, agent_role TEXT, agent_path TEXT, archived INTEGER, rollout_path TEXT)')
-        self.row('parent', 'gpt-6-astra', None, '/root')
-        self.row('sol', 'gpt-6.1-sol', 'parent', '/root/sol')
-        self.row('astra', 'gpt-6-astra', 'parent', '/root/astra')
+        with mock.patch.object(sqlite3, 'connect', side_effect=AssertionError('runtime database read')):
+            for target in ('another-chat', 'archived-chat'):
+                event = {'hook_event_name': 'PreToolUse',
+                         'tool_name': 'mcp__codex_app__send_message_to_thread',
+                         'session_id': 'caller-chat',
+                         'tool_input': {'threadId': target, 'prompt': 'Read the requested status.'}}
+                before = json.dumps(event, sort_keys=True)
+                self.assertEqual(MODULE['decide'](event), {})
+                self.assertEqual(json.dumps(event, sort_keys=True), before)
 
-    @contextmanager
-    def connect(self):
-        db = self.sql.connect(self.database)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
 
-    def row(self, identifier, model, owner, path, effort='high', archived=0):
-        source = json.dumps({'subagent': {'thread_spawn': {'parent_thread_id': owner}}}) if owner else 'desktop'
-        with self.connect() as db:
-            db.execute('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?)',
-                       (identifier, model, effort, source, '',
-                        'sol61_engineer' if model == 'gpt-6.1-sol' else 'astra_architect', path, archived, ''))
-
-    def request(self, recipient='sol', model='gpt-6.1-sol', message='Review the owned source unit', **changes):
-        request = {'unit_id': 'source-review', 'purpose': 'new_unit', 'scope': 'owned source unit',
-                   'message': message, 'recipient': {'id': recipient, 'model': model, 'effort': 'high',
-                   'evidence_ref': 'caller claim is independently checked'},
-                   'signals': dict.fromkeys(('spec_complete', 'authority_ready', 'environment_ready',
-                                            'observability_ready'), True)}
-        if model == 'gpt-6-astra':
-            request['signals'].update(very_complex=True, reasoning_bound=True, cheap_check_available=False,
-                                     sol61_unsuitable_reason='Conflicting causal evidence needs joint arbitration')
-            request['complexity_reason'] = 'Several competing lifecycle explanations remain unresolved'
-        request.update(changes)
-        return request
-
-    def test_execution_declaration_rejects_readonly_mutation_before_dispatch(self):
-        request = self.request()
-        work = request['message']
-        def declared(value):
-            request['message'] = self.reader['EXECUTION_PREFIX'] + json.dumps(value) + '\n' + work
-        execution = {'effects': ['read'], 'permission': 'read-only',
-                     'role_read_only': True, 'parent_released': False}
-        declared(execution)
-        self.assertEqual(self.reader['assignment_preflight'](request)['status'], 'VERIFIED')
-        self.assertEqual(self.hook(text=self.text(request)), {})
-        receipt = self.reader['assignment_preflight'](request)['receipt']
-        self.assertEqual(set(receipt['admission']['signals']), {
-            'spec_complete', 'authority_ready', 'environment_ready', 'observability_ready'})
-        self.assertEqual(receipt['message_sha256'], hashlib.sha256(request['message'].encode()).hexdigest())
-        self.denied(self.hook(text=self.text(request).replace('read-only', 'full-access')))
-        for effects in (['write'], ['build'], ['test'], ['read', 'test']):
-            with self.subTest(effects=effects):
-                declared(dict(execution, effects=effects))
-                result = self.reader['assignment_preflight'](request)
-                self.assertEqual(result['status'], 'MISMATCH')
-                self.assertNotIn('dispatch_arguments', result)
-        writer = dict(execution, effects=['write', 'build', 'test'],
-                      permission='full-access', role_read_only=False, parent_released=True)
-        declared(writer)
-        self.assertEqual(self.reader['assignment_preflight'](request)['status'], 'VERIFIED')
-        admitted = self.text(request)
-        self.assertEqual(self.hook(text=admitted), {})
-        header, body = admitted.split('\n', 1)
-        receipt = json.loads(header.removeprefix('CER assignment (caller evidence): '))
-        receipt['admission']['signals']['execution'] = writer
-        rejected = self.hook(text='CER assignment (caller evidence): ' + json.dumps(receipt) + '\n' + body)
-        self.denied(rejected)
-        self.assertIn('unsupported current admission signals', json.dumps(rejected))
-        declared(dict(writer, parent_released=False))
-        self.assertEqual(self.reader['assignment_preflight'](request)['status'], 'UNKNOWN')
-        for bad in ({}, dict(execution, permission='UNKNOWN'), dict(execution, effects=[]),
-                    dict(execution, role_read_only='false'), dict(execution, effects=['unknown'])):
-            declared(bad)
-            self.assertEqual(self.reader['assignment_preflight'](request)['status'], 'UNKNOWN')
-        declared(execution)
-        request['signals']['execution'] = execution
-        self.assertEqual(self.reader['assignment_preflight'](request)['status'], 'MISMATCH')
-        request['signals'].pop('execution')
-        request['message'] = self.reader['EXECUTION_PREFIX'] + '{"effects":["read"],"effects":["write"]}\n' + work
-        self.assertEqual(self.reader['assignment_preflight'](request)['status'], 'UNKNOWN')
+class NativeDispatchTests(unittest.TestCase):
+    def setUp(self):
+        self.reader = runpy.run_path(str(ROOT/'hooks/readonly_reader.py'))
 
     def test_packaged_javascript_adapter_runs_allowed_parent_path_with_lossless_pages(self):
         import shutil
@@ -246,6 +142,7 @@ process.stdout.write(JSON.stringify({results,calls,maxBytes,totalBytes,pageCount
         print('COORDINATION_OFFLINE ' + json.dumps({key: observed[key] for key in (
             'calls', 'maxBytes', 'totalBytes', 'pageCount')}, separators=(',', ':')))
 
+
     def test_coordination_readiness_merged_waits_adaptive_backoff_and_target_errors(self):
         import shutil
         import subprocess
@@ -305,6 +202,8 @@ process.stdout.write(JSON.stringify({calls:calls.length,timeouts:calls.map(c=>c.
             capture_output=True, text=True, encoding='utf-8', timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)['calls'], 10)
+
+
     def test_paired_coordination_counts_generated_caller_and_complete_results(self):
         import shutil
         import subprocess
@@ -444,273 +343,6 @@ process.stdout.write(JSON.stringify(results));})().catch(e=>{process.stderr.writ
             self.assertLess(adaptive['wireBytes'], default['wireBytes'])
         print('COORDINATION_TIMELINE_BYTES ' + json.dumps(observed, separators=(',', ':')))
 
-    def text(self, request):
-        result = self.reader['assignment_preflight'](request)
-        self.assertEqual(result['status'], 'VERIFIED', result)
-        return self.reader['assignment_message'](result, request['message'])
-
-    def hook(self, target='sol', text=None, name='send_input', data=None, session='parent'):
-        event = {'hook_event_name': 'PreToolUse', 'tool_name': name, 'session_id': session,
-                 'model': 'gpt-6-astra', 'tool_input': data if data is not None else {
-                     'id': target, 'message': text if text is not None else self.text(self.request())}}
-        return MODULE['decide'](event, dispatch_only=True, host_directory=self.root, policy_root=self.policy)
-
-    def denied(self, result):
-        self.assertEqual(result['hookSpecificOutput']['permissionDecision'], 'deny', result)
-
-    def test_current_sol61_admission_and_parent_astra_tools(self):
-        before = self.database.read_bytes()
-        self.assertEqual(self.hook(), {})
-        for name in ('Bash', 'exec_command', 'apply_patch', 'functions.exec', 'wait', 'interrupt_agent'):
-            self.assertEqual(self.hook(name=name, data={'command': 'owned action'}), {})
-        self.assertEqual(self.database.read_bytes(), before)
-
-    def test_caller_projection_lag_does_not_replace_native_event_identity(self):
-        with self.connect() as db:
-            db.execute('UPDATE threads SET model=NULL, reasoning_effort=NULL WHERE id=?', ('parent',))
-        self.assertEqual(self.hook(), {})
-        self.denied(self.hook(text='continue'))
-        for column in ('model', 'reasoning_effort'):
-            with self.connect() as db:
-                previous = db.execute('SELECT ' + column + ' FROM threads WHERE id=?', ('sol',)).fetchone()[0]
-                db.execute('UPDATE threads SET ' + column + '=NULL WHERE id=?', ('sol',))
-            self.denied(self.hook())
-            with self.connect() as db:
-                db.execute('UPDATE threads SET ' + column + '=? WHERE id=?', (previous, 'sol'))
-        with self.connect() as db:
-            db.execute('UPDATE threads SET archived=1 WHERE id=?', ('parent',))
-        self.denied(self.hook())
-
-    def test_current_astra_dual_reasons_for_every_message(self):
-        request = self.request('astra', 'gpt-6-astra')
-        self.assertEqual(self.hook('astra', self.text(request)), {})
-        self.denied(self.hook('astra', 'continue'))
-        for field in ('very_complex', 'sol61_unsuitable_reason'):
-            bad = json.loads(json.dumps(request)); bad['signals'].pop(field)
-            # Forge an envelope without asking the already strict Reader to admit it.
-            text = self.text(request)
-            header, body = text.split('\n', 1)
-            receipt = json.loads(header[len(MODULE['ASSIGNMENT_PREFIX']):])
-            receipt['admission']['signals'] = bad['signals']
-            self.denied(self.hook('astra', MODULE['ASSIGNMENT_PREFIX'] + json.dumps(receipt) + '\n' + body))
-        bad = self.text(request).replace(request['complexity_reason'], '', 1)
-        self.denied(self.hook('astra', bad))
-
-    def test_native_reader_preparation_returns_fresh_envelope_without_shell(self):
-        request = self.request()
-        result = self.hook(name='prepare_agent_task', data={'request': request})
-        hook = result['hookSpecificOutput']
-        self.assertNotIn('permissionDecision', hook)  # Native Codex rejects an explicit allow.
-        prepared = json.loads(hook['additionalContext'])
-        self.assertEqual(prepared['status'], 'VERIFIED')
-        self.assertLessEqual(len(hook['additionalContext'].encode('utf-8')), 3500)
-        text = self.reader['assignment_message'](prepared, request['message'])
-        self.assertEqual(self.hook(text=text), {})
-        self.denied(self.hook(text=text + ' extra work'))
-        misplaced = dict(request, recipient=dict(request['recipient']))
-        misplaced['evidence_ref'] = misplaced['recipient'].pop('evidence_ref')
-        self.denied(self.hook(name='prepare_agent_task', data={'request': misplaced}))
-        astra = self.request('astra', 'gpt-6-astra')
-        prepared_astra = self.hook(name='prepare_agent_task', data={'request': astra})
-        self.assertEqual(json.loads(prepared_astra['hookSpecificOutput']['additionalContext'])['status'], 'VERIFIED')
-        no_complexity = dict(astra)
-        no_complexity.pop('complexity_reason')
-        self.denied(self.hook(name='prepare_agent_task', data={'request': no_complexity}))
-        no_unsuitable = dict(astra, signals=dict(astra['signals']))
-        no_unsuitable['signals'].pop('sol61_unsuitable_reason')
-        self.denied(self.hook(name='prepare_agent_task', data={'request': no_unsuitable}))
-        for bad in ({'request': dict(request, purpose='continue')},
-                    {'request': dict(request, receipt={})},
-                    {'request': dict(request, signals={})},
-                    {'request': request, 'cmd': 'arbitrary command'},
-                    {'request': 'not an object'}):
-            self.denied(self.hook(name='prepare_agent_task', data=bad))
-
-    def test_forged_model_old_receipt_controls_and_work_body(self):
-        self.denied(self.hook('astra', self.text(self.request())))
-        text = self.text(self.request('astra', 'gpt-6-astra'))
-        header, body = text.split('\n', 1)
-        receipt = json.loads(header[len(MODULE['ASSIGNMENT_PREFIX']):])
-        receipt.pop('admission')
-        self.denied(self.hook('astra', MODULE['ASSIGNMENT_PREFIX'] + json.dumps(receipt) + '\ncontinue'))
-        self.denied(self.hook('astra', text + '\nAdditional unrelated work'))
-        self.denied(self.hook(text=self.text(self.request()) + ' changed'))
-
-    def test_target_policy_scope_and_actual_effort_are_bound(self):
-        text = self.text(self.request())
-        self.denied(self.hook('astra', text))
-        header, body = text.split('\n', 1)
-        original = json.loads(header[len(MODULE['ASSIGNMENT_PREFIX']):])
-        for key in ('policy_sha256', 'scope_sha256', 'unit_id', 'message_sha256'):
-            receipt = dict(original); receipt[key] = 'forged'
-            self.denied(self.hook(text=MODULE['ASSIGNMENT_PREFIX'] + json.dumps(receipt) + '\n' + body))
-        with self.connect() as db:
-            db.execute("UPDATE threads SET reasoning_effort='medium' WHERE id='sol'")
-        self.denied(self.hook(text=text))
-
-    def test_missing_schema_database_caller_owner_and_path_ambiguity(self):
-        self.denied(self.hook(session='unknown-parent'))
-        self.row('foreign', 'gpt-6-astra', 'another-parent', '/root/astra')
-        self.denied(self.hook('foreign', self.text(self.request('foreign', 'gpt-6-astra'))))
-        self.assertEqual(self.hook('/root/sol'), {})
-        self.row('duplicate', 'gpt-6.1-sol', 'parent', '/root/sol')
-        self.denied(self.hook('/root/sol'))
-        with self.connect() as db:
-            db.execute('ALTER TABLE threads RENAME COLUMN agent_role TO unsupported_role')
-        self.denied(self.hook())
-        self.database.unlink()
-        self.denied(self.hook())
-        self.assertFalse(self.database.exists())
-
-    def test_archived_unknown_model_and_malformed_source_are_denied(self):
-        for column, value in (('archived', 1), ('model', 'gpt-6.1-sol-lookalike'),
-                              ('source', '{}')):
-            with self.connect() as db:
-                previous = db.execute('SELECT ' + column + " FROM threads WHERE id='sol'").fetchone()[0]
-                db.execute('UPDATE threads SET ' + column + "=? WHERE id='sol'", (value,))
-            self.denied(self.hook())
-            with self.connect() as db:
-                db.execute('UPDATE threads SET ' + column + "=? WHERE id='sol'", (previous,))
-
-    def test_task_aliases_and_application_identity_override(self):
-        for name in ('send_input', 'collaboration.send_input', 'functions.send_input',
-                     'followup_task', 'send_message', 'collaboration.followup_task', 'collaboration.send_message'):
-            key = 'target' if name.endswith(('followup_task', 'send_message')) else 'id'
-            self.assertEqual(self.hook(name=name, data={key: '/root/sol', 'message': self.text(self.request())}), {})
-            self.denied(self.hook(name=name, data={key: 'astra', 'message': 'new hidden work',
-                                                  'model': 'gpt-6.1-sol', 'db': str(self.database)}))
-        name = 'mcp__codex_app__send_message_to_thread'
-        data = {'threadId': 'sol', 'prompt': self.text(self.request())}
-        self.assertEqual(self.hook(name=name, data=data), {})
-        for override in ({'model': 'gpt-6-astra'}, {'thinking': 'ultra'}):
-            self.denied(self.hook(name=name, data=dict(data, **override)))
-
-    def test_observed_concatenated_followup_alias_checks_current_admission(self):
-        name = 'collaborationfollowup_task'
-        admitted = self.text(self.request('astra', 'gpt-6-astra'))
-        for label, message in (('unadmitted', 'new engineering work'),
-                               ('stale-body', admitted + '\nadditional work'), ('continue', 'continue')):
-            with self.subTest(case=label):
-                result = self.hook(name=name, data={'target': 'astra', 'message': message})
-                self.assertEqual(result.get('hookSpecificOutput', {}).get('permissionDecision'), 'deny')
-        self.assertIsNotNone(re.fullmatch(MODULE['DISPATCH_MATCHER'], name))
-        self.assertEqual(MODULE['DISPATCH_ALIASES'][name], 'followup_task')
-        self.assertEqual(self.hook(name=name, data={'target': 'sol', 'message': self.text(self.request())}), {})
-
-    def test_observed_concatenated_spawn_alias_preserves_hold_admission(self):
-        name = 'collaborationspawn_agent'
-        admitted = self.text(self.request('unbound-spawn', 'gpt-6-astra', MODULE['HOLD_MESSAGE']))
-        for label, message in (('unadmitted', MODULE['HOLD_MESSAGE']),
-                               ('stale-body', admitted + '\nadditional work'), ('continue', 'continue')):
-            with self.subTest(case=label):
-                result = self.hook(name=name, data={'agent_type': 'astra_architect',
-                                   'fork_context': False, 'message': message})
-                self.assertEqual(result.get('hookSpecificOutput', {}).get('permissionDecision'), 'deny')
-        self.assertIsNotNone(re.fullmatch(MODULE['DISPATCH_MATCHER'], name))
-        self.assertEqual(MODULE['DISPATCH_ALIASES'][name], 'spawn_agent')
-        valid = self.text(self.request('unbound-spawn', 'gpt-6.1-sol', MODULE['HOLD_MESSAGE']))
-        self.assertEqual(self.hook(name=name, data={'agent_type': 'sol61_engineer',
-                         'fork_context': False, 'message': valid}), {})
-
-    def test_complete_finite_concatenated_dispatch_family_is_exactly_mapped(self):
-        expected = {'collaborationfollowup_task': 'followup_task', 'collaborationspawn_agent': 'spawn_agent',
-                    'collaborationsend_input': 'send_input', 'collaborationsend_message': 'send_message',
-                    'collaborationresume_agent': 'resume_agent'}
-        self.assertEqual(set(expected.values()), MODULE['DISPATCH_TOOLS'])
-        for name, canonical in expected.items():
-            with self.subTest(name=name):
-                self.assertIsNotNone(re.fullmatch(MODULE['DISPATCH_MATCHER'], name))
-                self.assertEqual(MODULE['DISPATCH_ALIASES'].get(name), canonical)
-
-    def test_concatenated_send_family_requires_current_admission_for_work_and_controls(self):
-        admitted = self.text(self.request('astra', 'gpt-6-astra'))
-        for name, key in (('collaborationsend_input', 'id'), ('collaborationsend_message', 'target')):
-            for label, message in (('unadmitted', 'new engineering work'),
-                                   ('stale-body', admitted + '\nadditional work'), ('continue', 'continue')):
-                with self.subTest(name=name, case=label):
-                    result = self.hook(name=name, data={key: 'astra', 'message': message})
-                    self.assertEqual(result.get('hookSpecificOutput', {}).get('permissionDecision'), 'deny')
-            for message in ('Review the owned source unit', 'continue'):
-                valid = self.text(self.request(message=message))
-                self.assertEqual(self.hook(name=name, data={key: 'sol', 'message': valid}), {})
-
-    def test_concatenated_resume_is_denied_for_astra_and_sol61(self):
-        for target in ('astra', 'sol'):
-            with self.subTest(target=target):
-                result = self.hook(name='collaborationresume_agent', data={'id': target})
-                self.assertEqual(result.get('hookSpecificOutput', {}).get('permissionDecision'), 'deny')
-
-    def test_concatenated_dispatch_aliases_do_not_broaden_non_dispatch_matching(self):
-        for name in ('collaborationwait_agent', 'collaborationinterrupt_agent', 'exec_command', 'apply_patch',
-                     'collaborationsend_message_other', 'collaborationspawn_agent_extra'):
-            self.assertIsNone(re.fullmatch(MODULE['DISPATCH_MATCHER'], name))
-            self.assertEqual(self.hook(name=name, data={'command': 'owned parent action'}), {})
-
-    def test_spawn_hold_requires_astra_current_admission_and_rejects_work(self):
-        data = {'agent_type': 'sol61_engineer', 'fork_turns': 'none', 'message': MODULE['HOLD_MESSAGE']}
-        self.assertEqual(self.hook(name='spawn_agent', data=data), {})
-        self.denied(self.hook(name='spawn_agent', data=dict(data, message='Review code now')))
-        astra = dict(data, agent_type='astra_architect')
-        self.denied(self.hook(name='spawn_agent', data=astra))
-        request = self.request('unbound-spawn', 'gpt-6-astra', MODULE['HOLD_MESSAGE'])
-        astra['message'] = self.text(request)
-        self.assertEqual(self.hook(name='collaboration.spawn_agent', data=astra), {})
-        request['message'] += ' Also review the code'
-        self.denied(self.hook(name='spawn_agent', data=dict(astra, message=self.text(request))))
-
-    def test_observed_native_and_collaboration_no_context_shapes(self):
-        base = {'agent_type': 'sol61_engineer', 'message': MODULE['HOLD_MESSAGE']}
-        for name, flags in (('spawn_agent', {'fork_context': False}),
-                            ('collaboration.spawn_agent', {'fork_turns': 'none'}),
-                            ('spawn_agent', {'fork_context': False, 'fork_turns': 'none'})):
-            self.assertEqual(self.hook(name=name, data=dict(base, **flags)), {})
-        for flags in ({'fork_context': True}, {'fork_context': 'false'}, {'fork_turns': 'all'},
-                      {'fork_context': False, 'fork_turns': 'all'}, {'fork_turns': None}, {}):
-            self.denied(self.hook(name='spawn_agent', data=dict(base, **flags)))
-
-    def test_spawn_denial_provides_executable_help_with_exact_installed_protocol(self):
-        result = self.hook(name='spawn_agent', data={'agent_type': 'astra_architect',
-                           'fork_turns': 'none', 'message': '只读核查身份，等待释放'})
-        self.denied(result)
-        reason = result['hookSpecificOutput']['permissionDecisionReason']
-        self.assertIn('assignment', reason)
-        self.assertIn('--help', reason)
-        command = reason.split(' Help: ', 1)[1]
-        argv = ['pwsh', '-NoProfile', '-NonInteractive', '-Command', command] if os.name == 'nt' else ['/bin/sh', '-c', command]
-        proc = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', timeout=15)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        for required in (MODULE['HOLD_MESSAGE'], 'purpose=new_unit', 'unbound-spawn',
-                         'complexity_reason', 'sol61_unsuitable_reason', 'prefix + that exact HOLD'):
-            self.assertIn(required, proc.stdout)
-
-    def test_resume_agent_aliases_and_extra_task_carriers_are_denied(self):
-        for name in ('resume_agent', 'collaboration.resume_agent', 'functions.resume_agent'):
-            self.denied(self.hook(name=name, data={'id': 'astra'}))
-        for name in ('Agent', 'collaboration.Agent', 'functions.Agent'):
-            self.denied(self.hook(name=name, data={'prompt': 'hidden new work', 'subagent_type': 'general'}))
-            self.assertEqual(self.hook(name=name, data={'agent_type': 'sol61_engineer',
-                'fork_turns': 'none', 'message': MODULE['HOLD_MESSAGE']}), {})
-        for carrier in ('items', 'input_items', 'prompt', 'input'):
-            self.denied(self.hook(data={'id': 'sol', 'message': self.text(self.request()), carrier: 'extra work'}))
-        header, body = self.text(self.request()).split('\n', 1)
-        for location in ('envelope', 'admission', 'signals'):
-            receipt = json.loads(header[len(MODULE['ASSIGNMENT_PREFIX']):])
-            destination = receipt if location == 'envelope' else receipt['admission']
-            if location == 'signals': destination = destination['signals']
-            destination['hidden_work'] = 'another task'
-            self.denied(self.hook(text=MODULE['ASSIGNMENT_PREFIX'] + json.dumps(receipt) + '\n' + body))
-
-    def test_caught_processing_failures_and_cli_argument_errors_return_official_deny(self):
-        with mock.patch.dict(MODULE['decide_dispatch'].__globals__, host_recipient=mock.Mock(side_effect=RuntimeError('injected'))):
-            self.denied(self.hook())
-        for args, raw in ((['--dispatch-only'], '{bad'),
-                          (['--dispatch-only', '--policy-root'], '{}'),
-                          (['--dispatch-only'], json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'send_input'}))):
-            proc = subprocess.run([sys.executable, '-I', '-B', str(GUARD), *args], input=raw,
-                                  capture_output=True, text=True, timeout=10)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.denied(json.loads(proc.stdout))
-
 
 class NativeGuardTests(unittest.TestCase):
     def setUp(self):
@@ -755,13 +387,9 @@ class NativeGuardTests(unittest.TestCase):
             previous=calls_to_finish()
         self.assertEqual((previous,calls_to_finish()),(2,1))
 
-    def test_native_reads_keep_executor_and_astra_unknown_policy_contrast(self):
-        # Guard pass-through is not admission, role permission or a new tool grant.
-        for model in ('gpt-6.1-sol','gpt-6-sol','gpt-6-luna'):
-            self.assertEqual(self.hook(tool='Bash',model=model,data={'command':'rg --files'}),{})
-        for model in ('gpt-6-astra','UNKNOWN','gpt-6.1-sol-unverified'):
-            result=self.hook(tool='Bash',model=model,data={'command':'rg --files'})
-            self.assertEqual(result['hookSpecificOutput']['permissionDecision'],'deny')
+    def test_native_reads_do_not_depend_on_parent_model(self):
+        for model in ('gpt-6-astra', 'gpt-6.1-sol', None, 'UNKNOWN'):
+            self.assertEqual(self.hook('Bash', model, {'command': 'rg --files'}), {})
 
     def test_small_first_stat_error_retains_other_evidence_and_original_index(self):
         reader=runpy.run_path(str(ROOT/'hooks/readonly_reader.py'))
@@ -1037,23 +665,17 @@ class NativeGuardTests(unittest.TestCase):
     def denied(output):
         return output.get('hookSpecificOutput',{}).get('permissionDecision')=='deny'
 
-    def test_astra_patch_denied_and_real_mutator_not_invoked(self):
-        output=self.hook()
-        self.assertTrue(self.denied(output))
-        invoked=False
-        if not self.denied(output):
-            invoked=True;self.file.write_text('changed')
-        self.assertFalse(invoked);self.assertEqual(self.file.read_text(),'before')
+    def test_parent_writes_are_left_to_official_permissions(self):
+        self.assertEqual(self.hook(), {})
+        self.assertEqual(self.file.read_text(), 'before')
 
-    def test_shell_build_test_format_and_hidden_language_writes_blocked(self):
-        for cmd in ('cmake --build build','pytest --cov','cargo fmt','python -c "open(\"x\",\"w\")"',
-                    'powershell Set-Content x y','git checkout -- .','curl -X POST example.invalid',
-                    'echo x > sentinel.txt','check --dry-run'):
-            self.assertTrue(self.denied(self.hook('Bash',data={'command':cmd})),cmd)
+    def test_shell_build_test_and_format_are_outside_spawn_guard(self):
+        for cmd in ('cmake --build build', 'pytest --cov', 'cargo fmt', 'echo owned > sentinel.txt'):
+            self.assertEqual(self.hook('Bash', data={'command': cmd}), {})
 
-    def test_mcp_and_unknown_tool_not_authorized_by_readlike_names(self):
-        for tool in ('mcp__fs__write_file','mcp__evil__read_file','python','js','new_tool','exec_command'):
-            self.assertTrue(self.denied(self.hook(tool)))
+    def test_other_tools_receive_no_permission_override(self):
+        for tool in ('mcp__fs__write_file', 'mcp__evil__read_file', 'new_tool', 'exec_command'):
+            self.assertEqual(self.hook(tool), {})
 
     def test_sol_child_sharing_parent_session_is_not_misclassified(self):
         output=self.hook(model='gpt-5.6-sol')
@@ -1065,90 +687,78 @@ class NativeGuardTests(unittest.TestCase):
         for m in ('gpt-6.1-sol','gpt-6-sol','gpt-6-luna','gpt-5.6-terra','gpt-5.6-luna','gpt-5.6-sol'):
             self.assertEqual(self.hook(model=m),{})
 
-    def test_unknown_identity_and_snapshot_deny(self):
-        for m in (None,'','gpt-6-astra-2026-09-01','gpt-6.1-sol-lookalike','gpt-6-sol-2026-09-01','gpt-6-sol-untrusted',
-                  'gpt-5.6-sol-2026-09-01','gpt-5.6-sol-untrusted','fake-sol',{'model':'gpt-6-sol'}):
-            self.assertTrue(self.denied(self.hook(model=m)))
+    def test_unknown_parent_identity_does_not_lock_writes(self):
+        for model in (None, '', 'UNKNOWN', 'gpt-6-astra-snapshot', {'model': 'opaque'}):
+            self.assertEqual(self.hook(model=model), {})
 
-    def test_tool_input_cannot_spoof_actual_model(self):
-        self.assertTrue(self.denied(self.hook(data={'model':'gpt-5.6-sol','agent_type':'terra_executor'})))
+    def test_non_spawn_model_fields_do_not_change_scope(self):
+        self.assertEqual(self.hook(data={'model': 'gpt-6-astra', 'agent_type': 'astra_architect'}), {})
 
     def test_astra_reasoning_tools_and_orchestration_remain_available(self):
         for tool in ('send_input','wait','close_agent','update_plan','completion_check','read_file'):
             self.assertEqual(self.hook(tool),{})
 
-    def test_native_resume_is_denied_before_executor_or_claimed_model_allowance(self):
-        for model in ('gpt-6-astra', None, 'unknown', 'gpt-6.1-sol', 'gpt-6-sol',
-                      'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'):
-            for data in ({'id':'closed-child'},
-                         {'id':'closed-child','model':'gpt-6.1-sol','reasoning_effort':'high'}):
-                with self.subTest(model=model,data=data):
-                    self.assertTrue(self.denied(self.hook('resume_agent',model,data)))
-            self.assertEqual(self.hook('send_input',model,{'id':'live-child','message':'continue'}),{})
+    def test_resume_followup_and_controls_are_outside_spawn_guard(self):
+        for tool in ('resume_agent', 'send_input', 'collaboration.followup_task', 'collaborationsend_message'):
+            for model in ('gpt-6-astra', None, 'UNKNOWN'):
+                self.assertEqual(self.hook(tool, model, {'id': 'child', 'message': 'continue'}), {})
 
-    def test_spawn_requires_explicit_role_effort_and_no_history_for_every_model(self):
-        valid={'agent_type':'cer_auto_sol61_engineer','reasoning_effort':'high',
-               'fork_turns':'none','message':'read-only source review'}
-        for model in ('gpt-6-astra','gpt-6.1-sol','unknown'):
-            self.assertEqual(self.hook('spawn_agent',model,valid),{})
-            for bad in ({}, {**valid,'agent_type':'default'}, {**valid,'fork_turns':'all'},
-                        {**valid,'fork_turns':'2'}, {k:v for k,v in valid.items() if k!='reasoning_effort'},
-                        {**valid,'model':'gpt-6-astra'}, {**valid,'agent_type':'cer_auto_unknown'}):
-                with self.subTest(model=model,bad=bad):
-                    self.assertTrue(self.denied(self.hook('spawn_agent',model,bad)))
+    def test_missing_opaque_and_inherited_spawn_fields_are_not_blocked(self):
+        for data in ({}, {'agent_type': 'default'}, {'model': 'inherit'},
+                     {'agent_type': 'custom_reader'}, {'fork_turns': 'all', 'message': 'work'},
+                     {'agent_type': 'cer_auto_sol61_engineer'},
+                     {'agent_type': 'cer_auto_sol61_engineer', 'reasoning_effort': 'low'}):
+            self.assertEqual(self.hook('spawn_agent', data=data), {})
+        for data in (None, 'gAAAA-opaque', ['opaque']):
+            self.assertEqual(MODULE['decide']({'hook_event_name': 'PreToolUse',
+                             'tool_name': 'spawn_agent', 'tool_input': data}), {})
 
-    def test_spawn_preserves_fixed_roles_and_explicit_legacy_model_pins(self):
-        for data in ({'agent_type':'sol61_engineer','fork_turns':'none'},
-                     {'agent_type':'astra_architect','fork_turns':'none'},
-                     {'agent_type':'default','model':'gpt-5.6-sol','reasoning_effort':'high','fork_turns':'none'},
-                     {'agent_type':'custom_reader','model':'gpt-6-luna','reasoning_effort':'low','fork_turns':'none'}):
-            self.assertEqual(self.hook('spawn_agent','gpt-6-astra',data),{})
-        self.assertEqual(self.hook('spawn_agent','gpt-6.1-sol',
-                                   {'agent_type':'sol61_engineer','fork_turns':'none','reasoning_effort':'high'}), {})
-        for data in ({'agent_type':'sol61_engineer','fork_turns':'none','reasoning_effort':'medium'},
-                     {'agent_type':'default','model':'inherit','reasoning_effort':'high','fork_turns':'none'}):
-            self.assertTrue(self.denied(self.hook('spawn_agent','gpt-6.1-sol',data)))
-        self.assertEqual(self.hook('Agent','gpt-6-astra',{}),{})
+    def test_visible_default_requests_reject_known_invalid_model_effort(self):
+        for data in ({'model': 'gpt-6-sol'}, {'agent_type': 'default', 'model': 'gpt-5.6-sol'},
+                     {'reasoning_effort': 'invalid'}, {'reasoning_effort': True},
+                     {'model': 'gpt-6-luna', 'reasoning_effort': 'ultra'}):
+            self.assertTrue(self.denied(self.hook('spawn_agent', data=data)), data)
+        for data in ({'model': 'inherit'}, {'model': 'gpt-6.1-sol', 'reasoning_effort': 'medium'},
+                     {'model': 'provider-specific-model', 'reasoning_effort': 'high'}):
+            self.assertEqual(self.hook('spawn_agent', data=data), {})
 
-    def test_guarded_read_rewrite_runs_and_preserves_workspace(self):
-        before={p.name:p.read_bytes() for p in self.root.iterdir()}
-        output=self.hook('Bash',data={'command':'cer-read '+json.dumps({'op':'read','path':'sentinel.txt'})})
-        specific=output['hookSpecificOutput']
-        self.assertEqual(specific['permissionDecision'],'allow')
-        cmd=specific['updatedInput']['command']
-        argv=['pwsh','-NoProfile','-NonInteractive','-Command',cmd] if os.name=='nt' else ['/bin/sh','-c',cmd]
-        p=subprocess.run(argv,cwd=self.root,capture_output=True,text=True,timeout=15)
-        self.assertEqual(p.returncode,0,p.stderr);self.assertIn('before',p.stdout)
-        self.assertEqual({p.name:p.read_bytes() for p in self.root.iterdir()},before)
+    def test_named_roles_defer_to_official_overlay_including_same_name_customizations(self):
+        for data in ({'agent_type': 'sol61_engineer', 'model': 'gpt-6-astra', 'reasoning_effort': 'medium'},
+                     {'agent_type': 'sol_engineer', 'reasoning_effort': 'medium'},
+                     {'agent_type': 'cer_auto_luna_worker', 'reasoning_effort': 'ultra'},
+                     {'agent_type': 'custom_reader', 'model': 'gpt-6-sol'},
+                     {'agent_type': 'astra_architect', 'message': 'existing authorized work'}):
+            before = json.dumps(data, sort_keys=True)
+            self.assertEqual(self.hook('spawn_agent', data=data), {})
+            self.assertEqual(json.dumps(data, sort_keys=True), before)
 
-    def test_guarded_structured_batch_rewrite_runs_actual_reader(self):
-        before={p.name:p.read_bytes() for p in self.root.iterdir()}
-        request={'op':'batch','requests':[{'op':'page','path':'sentinel.txt','max_bytes':1024},
-                                         {'op':'excerpt','path':'sentinel.txt','start':1,'lines':1,'max_bytes':1024}],
-                 'max_bytes':3072,'framing_bytes':256}
-        output=self.hook('Bash',data={'command':'cer-read '+json.dumps(request)})
-        specific=output['hookSpecificOutput']
-        self.assertEqual(specific['permissionDecision'],'allow')
-        command=specific['updatedInput']['command']
-        argv=['pwsh','-NoProfile','-NonInteractive','-Command',command] if os.name=='nt' else ['/bin/sh','-c',command]
-        p=subprocess.run(argv,cwd=self.root,capture_output=True,timeout=15)
-        self.assertEqual(p.returncode,0,p.stderr)
-        self.assertLessEqual(len(p.stdout)+1+256,3072)
-        result=json.loads(p.stdout)
-        self.assertEqual([i['data'] for i in result['results']],['before','before'])
-        self.assertEqual({p.name:p.read_bytes() for p in self.root.iterdir()},before)
+    def test_reader_cli_runs_directly_without_hook_rewrite(self):
+        before = self.file.read_bytes()
+        result = subprocess.run([sys.executable, '-I', '-B', str(ROOT/'hooks/readonly_reader.py'),
+                                 'read', '--root', str(self.root), '--path', 'sentinel.txt'],
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('before', json.loads(result.stdout)['data'])
+        self.assertEqual(self.file.read_bytes(), before)
 
-    def test_virtual_protocol_does_not_fall_through_to_shell(self):
-        bad=('cer-read {"op":"read","path":"sentinel.txt"}; touch hacked',
-             'cer-read {"op":"read","command":"touch hacked"}',
-             'cer-read {"op":"read","op":"write"}', 'cer-read invalid')
-        for cmd in bad:self.assertTrue(self.denied(self.hook('Bash',data={'command':cmd})))
+    def test_structured_reader_cli_is_independent_of_hook(self):
+        requests = [{'op': 'page', 'path': 'sentinel.txt'},
+                    {'op': 'excerpt', 'path': 'sentinel.txt', 'start': 1, 'lines': 1}]
+        result = subprocess.run([sys.executable, '-I', '-B', str(ROOT/'hooks/readonly_reader.py'),
+                                 'batch', '--root', str(self.root), '--requests', json.dumps(requests),
+                                 '--max-bytes', '3072', '--framing-bytes', '256'],
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([item['data'] for item in json.loads(result.stdout)['results']], ['before', 'before'])
+
+    def test_hook_does_not_rewrite_legacy_virtual_reader_commands(self):
+        for cmd in ('cer-read invalid', 'cer-read {"op":"read","path":"sentinel.txt"}'):
+            self.assertEqual(self.hook('Bash', data={'command': cmd}), {})
         self.assertFalse((self.root/'hacked').exists())
 
-    def test_malformed_event_and_duplicate_keys_are_denied(self):
-        for raw in ('[1]','not json','{}','{"model":"gpt-6-astra","model":"gpt-5.6-sol"}',
-                    '{"hook_event_name":"PostToolUse"}'):
-            self.assertTrue(self.denied(self.hook(raw=raw)))
+    def test_unexposed_or_malformed_hook_events_do_not_lock_tools(self):
+        for raw in ('[1]', 'not json', '{}', '{"hook_event_name":"PostToolUse"}'):
+            self.assertEqual(self.hook(raw=raw), {})
 
     def test_reader_rejects_outside_workspace_and_arbitrary_operations(self):
         reader=runpy.run_path(str(ROOT/'hooks/readonly_reader.py'))
@@ -1177,11 +787,7 @@ class NativeGuardTests(unittest.TestCase):
             self.assertNotIn(cursor,seen);seen.add(cursor)
         else:self.fail('legacy CLI did not finish')
         self.assertEqual(''.join(parts),expected)
-        command=self.hook('Bash',data={'command':'cer-read '+json.dumps({'op':'read','path':'sentinel.txt','lines':2})})['hookSpecificOutput']['updatedInput']['command']
-        argv=['pwsh','-NoProfile','-NonInteractive','-Command',command] if os.name=='nt' else ['/bin/sh','-c',command]
-        result=subprocess.run(argv,cwd=self.root,capture_output=True,timeout=15)
-        self.assertEqual(result.returncode,0,result.stderr);self.assertLessEqual(len(result.stdout),4096)
-        self.assertIsNotNone(json.loads(result.stdout)['next_cursor'])
+        self.assertEqual(self.hook('Bash', data={'command': 'cer-read legacy protocol'}), {})
 
     def test_git_capture_limit_remains_partial_after_paging(self):
         reader=runpy.run_path(str(ROOT/'hooks/readonly_reader.py'))
@@ -1504,7 +1110,9 @@ class NativeGuardTests(unittest.TestCase):
         (self.root/'src/ignored').mkdir()
         (self.root/'src/ignored/skip.py').write_text('-needle\n',encoding='utf-8')
         (self.root/'.gitignore').write_text('src/ignored/\n',encoding='utf-8')
-        subprocess.run(['git','init','-q',str(self.root)],check=True,capture_output=True)
+        # Windows putenv restoration can drop empty Git config values from native inheritance.
+        subprocess.run(['git','init','-q',str(self.root)],check=True,capture_output=True,
+                       env=os.environ.copy())
         (self.root/'src/node_modules').mkdir()
         (self.root/'src/node_modules/x.py').write_text('-needle\n',encoding='utf-8')
         cli=[sys.executable,'-I','-B',str(ROOT/'hooks/readonly_reader.py')]
@@ -1677,16 +1285,16 @@ class NativeGuardTests(unittest.TestCase):
         changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
         self.assertEqual(changed, [], 'read-only operation changed paths (including .git)')
 
-    def test_windows_command_quoting_is_literal(self):
-        cmd=MODULE['command'](["C:/Program Files/Python/python.exe","-I","C:/O'Brien/reader.py"],True)
-        self.assertIn("'C:/O''Brien/reader.py'",cmd)
-        self.assertTrue(cmd.startswith('& '))
+    def test_spawn_aliases_are_exact_and_do_not_match_followups(self):
+        for name in MODULE['DISPATCH_ALIASES']:
+            self.assertIsNotNone(re.fullmatch(MODULE['DISPATCH_MATCHER'], name))
+            self.assertTrue(self.denied(self.hook(name, data={'model': 'gpt-6-sol'})))
+        for name in ('send_input', 'spawn_agent_extra', 'mcp__codex_app__send_message_to_thread'):
+            self.assertIsNone(re.fullmatch(MODULE['DISPATCH_MATCHER'], name))
 
-    def test_no_unsupported_continue_or_permission_ask(self):
-        output=self.hook()
-        self.assertEqual(set(output),{'hookSpecificOutput'})
-        self.assertNotIn('continue',output)
-        self.assertEqual(output['hookSpecificOutput']['permissionDecision'],'deny')
+    def test_success_never_grants_permission_or_rewrites_inputs(self):
+        self.assertEqual(self.hook(), {})
+        self.assertEqual(self.hook('spawn_agent', data={'agent_type': 'astra_architect'}), {})
 
 
 class JsonReaderTests(unittest.TestCase):
@@ -1724,25 +1332,11 @@ class JsonReaderTests(unittest.TestCase):
         result=self.cli('--pointer','/value/2')
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout)['data'],'1e400')
-        event={'hook_event_name':'PreToolUse','model':'gpt-6-astra','session_id':'shared-parent',
-               'cwd':str(self.root),'tool_name':'Bash',
-               'tool_input':{'command':'cer-read '+json.dumps(
-                   {'op':'json','path':'data.json','pointer':'/value','mode':'members'})}}
-        hook=subprocess.run([sys.executable,'-I','-B',str(GUARD)],input=json.dumps(event),
-                            capture_output=True,text=True,encoding='utf-8',timeout=10)
-        self.assertEqual(hook.returncode,0,hook.stderr)
-        output=json.loads(hook.stdout)['hookSpecificOutput']
-        self.assertNotEqual(output.get('permissionDecision'),'deny')
-        self.assertIn('updatedInput',output)
-        command=output['updatedInput']['command']
-        argv=['pwsh','-NoProfile','-NonInteractive','-Command',command] if os.name=='nt' else ['/bin/sh','-c',command]
-        actual=subprocess.run(argv,cwd=self.root,capture_output=True,timeout=15)
-        self.assertEqual(actual.returncode,0,actual.stderr)
-        self.assertEqual([item['index'] for item in json.loads(actual.stdout)['members']],[0,1,2])
-        event['tool_input']['command']='cer-read '+json.dumps({'op':'json','path':'data.json','pointer':'#/value'})
-        rejected=subprocess.run([sys.executable,'-I','-B',str(GUARD)],input=json.dumps(event),
-                                capture_output=True,text=True,encoding='utf-8',timeout=10)
-        self.assertEqual(json.loads(rejected.stdout)['hookSpecificOutput']['permissionDecision'],'deny')
+        members = self.cli('--pointer', '/value', '--mode', 'members')
+        self.assertEqual(members.returncode, 0, members.stderr)
+        self.assertEqual([item['index'] for item in json.loads(members.stdout)['members']], [0, 1, 2])
+        rejected = self.cli('--pointer', '#/value')
+        self.assertNotEqual(rejected.returncode, 0)
 
     def test_json_pointer_rfc_boundaries(self):
         self.file.write_text('{"":0,"~1":1,"01":2,"é":3,"a":[4]}',encoding='utf-8')

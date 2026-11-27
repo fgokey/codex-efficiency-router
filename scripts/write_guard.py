@@ -62,23 +62,17 @@ def targets(scope, project_root, boundary='writes'):
     return base / 'hooks' / owner, base / 'hooks.json', backups / owner
 
 
-def guard_argv(directory, interpreter, bundle, boundary='writes', policy_root=None):
-    args = [interpreter, '-I', '-B', str(directory / FILES[0]), '--expected-bundle', bundle]
-    if boundary == 'dispatch':
-        if policy_root is None or not policy_root.is_absolute():
-            raise ValueError('dispatch registration requires the exact installed policy root')
-        args.extend(('--dispatch-only', '--policy-root', str(policy_root)))
-    return args
+def guard_argv(directory, interpreter, bundle=None, boundary='writes', policy_root=None):
+    # Legacy boundary names select only the owned migration slot, not coverage.
+    return [interpreter, '-I', '-B', str(directory / FILES[0])]
 
 
-def group_for(directory, boundary='writes', policy_root=None):
+def group_for(directory, boundary='writes', policy_root=None, *, interpreter=None):
     identity = source_identity(ROOT)
-    matcher = runpy.run_path(str(ROOT / 'hooks' / FILES[0]))['DISPATCH_MATCHER'] if boundary == 'dispatch' else '*'
-    label = 'native dispatch admission' if boundary == 'dispatch' else 'strict Astra write boundary'
+    matcher = runpy.run_path(str(ROOT / 'hooks' / FILES[0]))['DISPATCH_MATCHER']
     return {'matcher': matcher, 'hooks': [{'type': 'command',
-            'command': shell_command(guard_argv(directory, str(Path(sys.executable).resolve()),
-                       identity['guard_sha256'], boundary, policy_root)),
-              'timeout': 5, 'statusMessage': f"CER {identity['version']} {label}"}]}
+            'command': shell_command(guard_argv(directory, interpreter or str(Path(sys.executable).resolve()))),
+            'timeout': 5, 'statusMessage': f"CER {identity['version']} exposed spawn pins only"}]}
 
 
 def load_config(raw):
@@ -174,13 +168,13 @@ def inspect_status(scope='project', project_root=None, boundary='writes'):
               'interpreter': 'UNKNOWN', 'interpreter_exists': None, 'interpreter_runnable': 'UNKNOWN',
               'guard_sha256': None, 'config_sha256': None, 'fingerprint': None,
               'overlapping_groups': [], 'errors': [], 'warnings': [],
-              'coverage': {'native_hooked_paths': 'NOT_LIVE_VERIFIED', 'write_stdin': 'UNPROTECTED',
-                           'hosted_tools': 'UNPROTECTED', 'specialized_paths': 'UNKNOWN',
+              'coverage': {'explicit_spawn_pins': 'NOT_LIVE_VERIFIED',
+                           'opaque_or_missing_fields': 'NOT_CHECKED',
+                           'user_authorization': 'OFFICIAL_HOST_AND_USER',
+                           'native_child_identity': 'NOT_CHECKED',
+                           'public_chat_messages': 'NOT_TARGETED',
+                           'reads_writes_followups': 'NOT_TARGETED',
                            'other_config_layers': 'UNKNOWN'}}
-    if boundary == 'dispatch':
-        result['coverage'].update(non_dispatch_tools='NOT_TARGETED', code_mode_inner_hooks='UNKNOWN',
-                                  native_dispatch='NOT_LIVE_VERIFIED', application_messages='NOT_LIVE_VERIFIED')
-        result['recipient_identity'] = 'RECORDED_SQLITE_ONLY; not proof of a loaded/live worker'
     try:
         reject_links(directory)
         reject_links(config)
@@ -222,14 +216,14 @@ def inspect_status(scope='project', project_root=None, boundary='writes'):
                         manifest.get('guard_sha256', ''), boundary, policy_root))
                     handler = manifest['group'].get('hooks', [{}])[0]
                     if handler.get('command') != expected:
-                        result['errors'].append('registered command differs from the declared interpreter/scripts')
+                        result['warnings'].append('legacy command definition; update this owned registration')
                     if os.name != 'nt' and not os.access(interpreter, os.X_OK):
                         result['errors'].append('registered interpreter is not executable')
             else:
                 result['warnings'].append('legacy interpreter binding UNKNOWN; update then review /hooks')
             if (manifest.get('version') != identity['version']
                     or result['guard_sha256'] != identity['guard_sha256']
-                    or not interpreter):
+                    or not interpreter or manifest['group'] != group_for(directory, boundary, interpreter=interpreter)):
                 result['registration'] = 'OUTDATED'
             if result['errors']:
                 result['registration'] = 'BROKEN'
@@ -271,9 +265,6 @@ def inspect_status(scope='project', project_root=None, boundary='writes'):
         result['errors'].append(str(exc))
     if result['registration'] in ('ABSENT', 'BROKEN'):
         result['installation_mode'] = 'policy-only'
-    if result.get('host_mode') == 'compat':
-        result['installation_mode'] = 'compat'
-        result['warnings'].append('compat does not enable full routing/Guard; existing host protections remain in force')
     return result
 
 
@@ -288,11 +279,6 @@ def lifecycle(action, scope, project_root=None, *, dry_run=False, force=False, b
             print('- ' + message)
         return result
     directory, config, backups = targets(scope, project_root, boundary)
-    if action in ('install', 'update'):
-        from manage import installed_profile
-        skill, agents, _ = resolve_targets(scope, project_root)
-        if installed_profile(skill, agents).host_mode == 'compat':
-            raise ValueError('compat cannot register/update Guard; existing protection is preserved')
     for path in (directory, config, backups):
         reject_links(path)
 
@@ -348,9 +334,7 @@ def lifecycle(action, scope, project_root=None, *, dry_run=False, force=False, b
         changes[config] = encode(doc)
         apply(changes, backups, dry_run, expected={config: raw})
         print('Review/trust this exact definition using /hooks. Registration is NOT proof of enforcement.')
-        print('Dispatch mode requires the installed current Skill; host identity/coverage remain unverified.'
-              if boundary == 'dispatch' else
-              'Guard applies to Astra/unknown-model calls in this configuration scope, even without the Skill.')
+        print('Checks only exposed native spawn pins; opaque fields, writes, chats and followups are not checked.')
     if dry_run:
         operation()
     else:
@@ -363,7 +347,7 @@ def build_parser():
     p.add_argument('action', choices=('install', 'update', 'remove', 'status', 'doctor'))
     p.add_argument('--scope', choices=('user', 'project'), default='project')
     p.add_argument('--boundary', choices=('writes', 'dispatch'), default='writes',
-                   help='dispatch is an independent narrow registration; does not enable the write Guard')
+                   help='legacy ownership slot for migration/removal; both register exposed spawn checks only')
     p.add_argument('--project-root', type=Path)
     p.add_argument('--dry-run', action='store_true')
     p.add_argument('--json', action='store_true', dest='as_json')
@@ -379,10 +363,7 @@ def main():
         if args.action in ('status', 'doctor'):
             result = inspect_status(args.scope, args.project_root, args.boundary)
             if args.canary_report:
-                if args.boundary == 'dispatch':
-                    raise ValueError('write Canary cannot verify dispatch admission; native dispatch acceptance required')
-                from canary import evaluate_saved_report
-                result = evaluate_saved_report(result, loads(args.canary_report.read_bytes()), args.codex_version)
+                raise ValueError('legacy write Canary does not verify the exposed spawn guard')
             if args.as_json:
                 print(json.dumps(result, indent=2, allow_nan=False))
             else:

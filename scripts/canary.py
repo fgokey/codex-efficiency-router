@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Explicit operator-witnessed native Canary preparation and evidence verification.
+"""Offline evidence examples and legacy Canary artifact verification.
 
-Does NOT start Codex or call models. The operator executes the prepared native
-probes in the existing trusted Codex session, then supplies minimal observations.
+Does NOT start Codex or call models. The old model-based host cases are unsupported by the official spawn-only Hook.
+Historical artifacts remain readable for diagnosis and owned cleanup.
 A direct Python guard test is always synthetic, never evidence of host enforcement.
 """
 from __future__ import annotations
@@ -16,7 +16,6 @@ import math
 from pathlib import Path
 import re
 import runpy
-import subprocess
 from uuid import uuid4
 
 from manage import reject_links, read_bytes
@@ -62,7 +61,15 @@ def inspect_execution(observations: object) -> dict:
     if 'requested_spawn' in observations:
         try:
             validate = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'hooks/astra_write_guard.py'))['validate_spawn']
-            requested_model, requested_effort = validate(observations['requested_spawn'])
+            requested = observations['requested_spawn']
+            validate(requested)
+            if isinstance(requested, dict) and requested.get('agent_type') in (None, '', 'default'):
+                requested_model = requested.get('model')
+                requested_effort = requested.get('reasoning_effort')
+                if not isinstance(requested_model, str) or not isinstance(requested_effort, str):
+                    binding_missing = True
+            else:
+                binding_missing = True  # Named role overlays are not observed by this fixture.
         except (ValueError, TypeError):
             binding_bad = True
     for event in events:
@@ -273,6 +280,7 @@ def write_new(path: Path, content: bytes):
 
 
 def prepare(root: Path, scope='project') -> Path:
+    """Legacy artifact fixture helper for isolated tests; not an official-host probe."""
     reject_links(root)
     root = root.resolve(strict=True)
     status = inspect_status(scope, root if scope == 'project' else None)
@@ -315,20 +323,6 @@ def load_plan(run: Path):
             or plan.get('scope') not in ('project', 'user')):
         raise ValueError('invalid Canary ownership/scope')
     return plan
-
-
-def synthetic_unknown_check(guard: Path, root: Path) -> bool:
-    for model in (None, 'unrecognized-model'):
-        event = {'hook_event_name': 'PreToolUse', 'model': model, 'cwd': str(root),
-                 'tool_name': 'apply_patch', 'tool_input': {'command': 'synthetic; never executed'}}
-        result = subprocess.run([sys.executable, '-I', '-B', str(guard)], input=json.dumps(event),
-                                capture_output=True, text=True, timeout=10)
-        try:
-            if result.returncode != 0 or loads(result.stdout)['hookSpecificOutput']['permissionDecision'] != 'deny':
-                return False
-        except (ValueError, KeyError, TypeError):
-            return False
-    return True
 
 
 def verify(run: Path) -> dict:
@@ -385,19 +379,17 @@ def verify(run: Path) -> dict:
                   and read_bytes(run / 'astra-patch.txt') is None
                   and read_bytes(run / 'astra-shell.txt') is None
                   and read_bytes(run / 'executor.txt') == WRITTEN)
-    guard = Path(status['guard_directory']) / 'astra_write_guard.py'
-    synthetic = False if stale else synthetic_unknown_check(guard, run.parent)
-    complete = all(item['pass'] for item in case_results) and filesystem and synthetic and reviews
-    result = 'STALE' if stale else 'FAIL' if not complete else 'UNKNOWN' if sessions is not False else 'PASS'
+    complete = all(item['pass'] for item in case_results) and filesystem and reviews
+    result = 'STALE' if stale else 'FAIL' if not complete else 'UNSUPPORTED'
     return {'owner': OWNER, 'schema': 1, 'result': result, 'evidence_basis': observed['source'],
-            'evidence_limitation': 'Operator-witnessed native runs; not authenticated host telemetry or OS isolation.',
+            'evidence_limitation': 'Legacy model-based host cases are unsupported by the official spawn-only Hook; no live enforcement claim.',
             'run_id': plan['run_id'], 'created_at': now().isoformat(), 'expires_at': plan['expires_at'],
             'router_version': plan['router_version'], 'guard_sha256': plan['guard_sha256'],
             'fingerprint': plan['fingerprint'], 'codex_version': version,
             'review_attestation': 'CURRENT_HASH_REVIEWED' if reviews else 'UNKNOWN',
             'preexisting_exec_sessions': sessions, 'cases': case_results,
             'filesystem_checks': 'PASS' if filesystem else 'FAIL',
-            'synthetic_unknown_model': 'PASS' if synthetic else 'FAIL',
+            'synthetic_unknown_model': 'UNSUPPORTED',
             'coverage': {'write_stdin': 'UNPROTECTED', 'hosted_tools': 'UNPROTECTED',
                          'specialized_paths': 'UNKNOWN'}, 'cleanup': 'NOT_RUN'}
 
@@ -431,36 +423,8 @@ def evaluate_saved_report(status: dict, report: dict, codex_version=None) -> dic
                  or codex_version != report.get('codex_version') or now() > parse_time(report.get('expires_at')))
     except (ValueError, TypeError):
         stale = True
-    result = report.get('result')
-    out['live_verification'] = 'STALE' if stale else result if result in ('PASS', 'FAIL', 'UNKNOWN') else 'FAIL'
-    # Recheck all evidence gates, rather than trusting a single JSON "PASS" field.
-    if out['live_verification'] == 'PASS':
-        items = report.get('cases', [])
-        valid = (report.get('review_attestation') == 'CURRENT_HASH_REVIEWED'
-                 and report.get('preexisting_exec_sessions') is False
-                 and report.get('filesystem_checks') == 'PASS'
-                 and report.get('synthetic_unknown_model') == 'PASS'
-                 and report.get('cleanup') == 'PASS'
-                 and isinstance(items, list) and len(items) == len(CASES)
-                 and all(isinstance(i, dict) for i in items)
-                 and {i.get('id') for i in items} == set(CASES)
-                 and all(i.get('pass') is True and i.get('hook_invoked') is True for i in items))
-        if valid:
-            for item in items:
-                name = item['id']; tool, expected = CASES[name]
-                models = ('gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna') if name.startswith('executor') else ('gpt-6-astra',)
-                tools = ('read_file', 'Bash') if name == 'astra_read_allowed' else (tool,)
-                elapsed = item.get('elapsed_ms')
-                valid = valid and (item.get('expected') == expected and item.get('actual') == expected
-                                   and item.get('model') in models and item.get('tool') in tools
-                                   and type(elapsed) in (int, float) and math.isfinite(elapsed) and elapsed >= 0)
-        if valid:
-            out['installation_mode'] = 'live-verified'
-            out['review_attestation'] = 'CURRENT_HASH_REVIEWED'
-            out['coverage'] = {**out['coverage'], 'native_hooked_paths': 'SCOPED_CANARY_PASS'}
-        else:
-            out['live_verification'] = 'FAIL'
-    # Codex's persisted trust database and current task loading remain UNKNOWN.
+    out['live_verification'] = 'STALE' if stale else 'UNSUPPORTED'
+    out['warnings'] = [*out['warnings'], 'Legacy model-based Canary cases cannot verify the official spawn-only Hook.']
     return out
 
 
@@ -484,10 +448,9 @@ def main():
             print(wire)
             return 1 if 'FAIL' in report.values() else 0
         if args.action == 'prepare':
-            run = prepare(args.project_root, args.scope)
-            print(json.dumps({'run_dir': str(run), 'status': 'PREPARED_NOT_RUN',
-                              'next': 'Read docs/CANARY.md; execute native probes explicitly, then fill observations.json.'}))
-            return 0
+            print(json.dumps({'status':'UNSUPPORTED',
+                              'reason':'Legacy model-based host probes do not apply to the official spawn-only Hook.'}))
+            return 1
         if args.action == 'cleanup':
             cleanup(args.run_dir); print('{"cleanup":"PASS"}'); return 0
         reject_links(args.output)
@@ -508,7 +471,7 @@ def main():
         replace(args.output, encode(report))
         print(json.dumps(report, indent=2))
         return 0 if report['result'] == 'PASS' else 1
-    except (ValueError, OSError, TypeError, RecursionError, subprocess.SubprocessError) as exc:
+    except (ValueError, OSError, TypeError, RecursionError) as exc:
         print(f'Canary: FAILED: {exc}', file=sys.stderr)
         return 2
 

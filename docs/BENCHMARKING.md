@@ -1,6 +1,6 @@
 # Benchmarking: do not confuse route tests with model performance
 
-This release includes offline regression tests and a **descriptive paired-run comparator**, not results from live Astra/Luna/Terra/Sol coding trials. There is no automatic online learning, hidden telemetry or per-turn ledger.
+This release includes offline regression tests and a **descriptive paired-run comparator**. Native observations must be recorded with their exact variant and evidence; offline tests do not establish model performance. There is no automatic online learning, hidden telemetry or per-turn ledger.
 
 ## Evaluation design
 
@@ -14,7 +14,7 @@ Measure regressions first. A lower success rate or an important newly failing ca
 
 For each trial capture actual parent and child model/effort, total input/output/reasoning usage with the provider's counting semantics, cached input, all retries, verification work, tool duration, task start/end and remaining unknowns. Do not double-count reasoning tokens if already included in output totals. Do not sum repeated cumulative `thread/tokenUsage/updated` totals: take each thread's final total or deduplicated deltas, then aggregate all owned threads. Record `model/rerouted` when exposed.
 
-Include fixture preparation, admission, reads, implementation, parent review, retries and waits in the whole-task totals. Keep task execution and orchestration subtotals so either can be inspected without presenting a child-only number as the total. Prefer deterministic local fixture setup, frozen oracles and metric aggregation; extra model calls are not prerequisites for an evaluation. Create a HOLD worker only after its exact task and prerequisites are ready, verify its current binding, then assign promptly; do not precreate idle workers. A missing or unloaded native thread remains a host limitation until its cause is verified; it does not authorize resume, identity fallback or admission bypass.
+Include fixture preparation, scoped dispatch, reads, implementation, parent review, retries and waits in the whole-task totals. Keep task execution and orchestration subtotals so either can be inspected without presenting a child-only number as the total. Prefer deterministic local fixture setup, frozen oracles and metric aggregation; extra model calls are not prerequisites for an evaluation. Dispatch an official worker only after its scoped task and prerequisites are ready; do not precreate idle workers. Record observed model/effort when available and otherwise keep that evidence unknown. Missing metadata does not block already authorized work or grant new permissions.
 
 Define expensive-model tokens consistently across both variants. Cost and tokens are different; API list pricing must not be converted to Codex subscription quota. Cache discounts are not zero tokens. Use full task elapsed time, not first-token latency or the sum of concurrent child durations.
 
@@ -103,10 +103,10 @@ UNKNOWN without suppressing independently complete token/time evidence. Rate car
 remain estimates and do not establish actual subscription spending. The old
 three-arm `efficiency_claim_eligible` money gate is unchanged.
 
-Released writable executors may use authorized bounded native reads in the same
-task/root/link/output scope, avoiding unnecessary helper calls. Astra, read-only
-and unknown roles retain the existing guarded boundary. This grants no new access
-and does not claim the native tool implements Reader's contract. When using Reader,
+Executors and parents may use authorized bounded native reads in the same
+task/root/link/output scope, avoiding unnecessary helper calls. Official read-only
+roles and existing permissions still apply; unknown identity adds no restriction.
+This grants no access and does not claim native tools implement Reader's contract. When using Reader,
 for known physical paths reuse its CLI directly; help/list/locate is needed
 only for missing syntax, unknown locations, stale evidence or an error. In PowerShell,
 with verified `$python`, `$skill`, `$repo`, output budget and framing already known:
@@ -123,3 +123,27 @@ Capture the response before parsing; retain every status/error/cursor and contin
 only pending requests. Small complete page requests are captured first to free the
 remaining batch budget; results retain request order. Full path/link preflight,
 strict UTF-8/JSON, SHA-bound continuations and aggregate framing limits still apply.
+
+## Official-host measurement boundary
+
+Record the official process version/path, repository revision, configuration, task/acceptance and usage start/end for each parent and child. Use finite matched multiple rounds. Fresh trials start at zero; reused trials need real baseline counts. Cached input is a subset of input, and reasoning output is not added twice when included in output. Distinguish total input, cached input, output, wall time, waiting, tool overhead, completion/blockers, defect discovery, parent review coverage and rework. Missing counters are unknown, never zero.
+
+A workflow-on/off comparison on the same managed official host is not a fully disabled-plugin control. Managed hooks=true and other plugins must not be bypassed; disclose this gap. Smaller instruction bytes or fewer calls are descriptive, not actual Token or fee savings. No general quality/speed claim follows from a small sample. Historical custom-host canaries are not acceptance for the official workflow.
+
+## Limited official-host workflow observations (2026-11-27)
+
+Observed official desktop CLI 0.171.0-alpha.13.2; all six fresh native tasks actually recorded gpt-6.1-sol/high. Two frozen tasks: cache coalescing (12 independent parent cases) and generation-aware cancellation cleanup (9 cases). Both tasks passed in every variant; independent review found no defect, so no artificial rework was introduced. Separate migration review did find real issues, returned them to owners and reviewed the corrections.
+
+| Two-task variant | Input | Cached subset | Output | Input + output | Child wall seconds, task 1 / task 2 | Tool calls |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| Direct baseline workflow | 118080 | 112384 | 1985 | 120065 | 28.773 / 26.881 | 2 |
+| Router redundantly loaded by each child | 179503 | 171520 | 2436 | 181939 | 36.261 / 37.127 | 4 |
+| Parent Router, scoped Sol61 role/task packet | 113881 | 97536 | 2359 | 116240 | 34.548 / 32.345 | 2 |
+
+Every fresh thread starts at zero; final native cumulative counters were taken once, not summed across repeated events. Reasoning is already included in output. Per-task durations are task_started to task_complete, not the printed in-memory microtest times and not the sum of concurrent tasks presented as total elapsed time.
+
+The compact role flow used 36.1% fewer child input+output tokens than redundant child loading and one fewer tool round trip per task. Against direct baseline it used 3.2% fewer child total tokens but the summed child durations were 20.2% higher; this small, nonrandomized sample does not establish a speed gain. Its uncached input was 16345 versus 7983 for redundant loading, so neither a fee reduction nor weekly-quota reduction follows. Cache conditions, distinct builtin/custom-role instruction context and scheduling were not held constant. The prior extra read was an explicitly requested child Skill load, not proof that normal automatic routing always does it.
+
+Shared accounting was not omitted: the observed parent/reviewer/implementation-and-trials window was 06:44:03.662Z through the latest parent usage event at 06:51:52.206Z. Root cumulative input start/end: 2025277370 / 2033262671; cached start/end: 1987678848 / 1995648000; output start/end: 4580688 / 4598593. Parent delta: input7985301, cached7969152, output17905. Owned child deltas in that same window, including the independent reviewer and concurrent migration rework: input5269616, cached5218816, output17389. Combined observed window: input13254917, cached13187968, output35294, total13290211; uncached input66949. This mixed window includes integration work and cannot be allocated fairly to individual variants or called the final whole-project total. Large retained parent/reviewer contexts dominate it; child-only reductions are not whole-chain savings.
+
+Both arms retained the official host, managed hooks=true and other plugins. Baseline explicitly omitted the Router workflow; it was not a fully disabled-plugin host. No administrator policy was bypassed. Token observations are native recorded counters, not an invoice, subscription quota measure or universal performance result. No standalone experiment ledger/service is required.

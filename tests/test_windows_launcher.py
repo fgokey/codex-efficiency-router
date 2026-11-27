@@ -4,7 +4,6 @@ Fake old runtimes test selection, not Python 3.10 compatibility. A separate CI j
 also exercises an actual 3.10 default and an explicit real 3.12 override.
 """
 import json
-import hashlib
 import os
 from pathlib import Path
 import re
@@ -31,7 +30,8 @@ class LauncherPackagingTests(unittest.TestCase):
             self.assertTrue(blocks)
             self.assertFalse(any(re.search(r'\bpy -3 scripts/', b) for b in blocks))
             self.assertIn('CER_PYTHON', text)
-            self.assertIn('policy-only', text)
+            self.assertIn('cer.ps1 host --restore [--dry-run]', text)
+            self.assertTrue('official Codex' in text or '官方 Codex' in text)
 
 
 @unittest.skipUnless(os.name == 'nt' and PWSH, 'native Windows PowerShell launcher tests')
@@ -50,339 +50,224 @@ class WindowsLauncherTests(unittest.TestCase):
                               env=env or self.env, capture_output=True, text=True,
                               encoding='utf-8', errors='replace', timeout=30)
 
+    def test_native_cli_environment_adapter_removes_null_without_user_writes(self):
+        entry = str(ROOT / 'cer.ps1').replace("'", "''")
+        code = """. 'ENTRY'
+foreach ($name in @('Get-CerUserCli', 'Set-CerUserCli')) {
+    $body = (Get-Item "function:$name").ScriptBlock.ToString()
+    if (-not $body.Contains(", 'User'")) { throw 'expected native environment target' }
+    $body = $body.Replace(", 'User'", ", 'Process'")
+    Set-Item "function:$name" ([scriptblock]::Create($body))
+}
+Set-CerUserCli 'isolated-host-fixture'
+$preserved = (Get-CerUserCli) -ceq 'isolated-host-fixture'
+Set-CerUserCli $null
+@{preserved=$preserved; removed=($null -eq (Get-CerUserCli))} | ConvertTo-Json -Compress
+""".replace('ENTRY', entry)
+        result = subprocess.run([PWSH, '-NoProfile', '-NonInteractive', '-Command', code],
+                                env=self.env, capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), dict(preserved=True, removed=True))
+
     def fake_old(self, path):
         path.write_text('@echo off\necho ' + json.dumps({'executable': sys.executable, 'version': [3, 10, 99]}) + '\nexit /b 0\n')
         return path
 
-    def host_bundle(self, name='host bundle'):
-        bundle = self.project / name
-        bundle.mkdir()
-        names = ('codex.exe', 'codex.pdb', 'codex-app-server.exe',
-                 'codex_app_server.pdb', 'codex-code-mode-host.exe')
-        files = {}
-        for name in names:
-            payload = ('fixture ' + name).encode()
-            (bundle / name).write_bytes(payload)
-            files[name] = hashlib.sha256(payload).hexdigest()
-        manifest = {'owner': 'cer-native-admission-host', 'admission_contract': 2, 'files': files}
-        (bundle / 'install.json').write_text(json.dumps(manifest))
-        desktop = self.project / 'ChatGPT.exe'
-        desktop.write_bytes(b'not executed during dry-run')
-        return bundle, desktop, manifest
+    def selection_record(self, **changes):
+        record = dict(owner='cer-native-host-selection', schema=1,
+                      cli=str(self.project / 'legacy host/codex.exe'), previous_cli=None)
+        record.update(changes)
+        return record
 
-    def host_scenario(self, actions, *, user_cli=None, packages=None, record=None,
-                      fail_set=False, running=False):
-        """Run production host control flow with only OS effects replaced.
-
-        Bundle checks, filesystem receipts and discovery run normally. No test may
-        change the real user environment, start the desktop or inspect user state.
-        """
-        state = self.root / 'selection.json'
-        state.unlink(missing_ok=True)
+    def host_scenario(self, arguments, *, user_cli=None, record=None, fail_set=False,
+                      ignore_set=False, selection_path=None, installed=False):
+        """Exercise legacy restore against temporary receipts and mocked OS effects."""
+        state = selection_path or self.root / 'selection.json'
         if record is not None:
+            state.parent.mkdir(parents=True, exist_ok=True)
             state.write_text(json.dumps(record), encoding='utf-8')
-        data = dict(actions=actions, user_cli=user_cli, packages=packages or [],
-                    selection=str(state), fail_set=fail_set, running=running)
+        installed_root = self.root / 'installed skill'
+        if installed:
+            installed_root.mkdir()
+            (installed_root / '.cer-install.json').write_text('{}')
+        data = dict(arguments=arguments, user_cli=user_cli, selection=str(state),
+                    fail_set=fail_set, ignore_set=ignore_set,
+                    installed_root=str(installed_root) if installed else None)
         harness = self.root / 'host-scenario.ps1'
         entry = str(ROOT / 'cer.ps1').replace("'", "''")
         harness.write_text(". '" + entry + "'\n" + r'''
 $case = $env:CER_LAUNCH_TEST_DATA | ConvertFrom-Json
+if ($case.installed_root) { $Root = $case.installed_root }
 $script:UserCli = $case.user_cli
-$script:SelectionFile = $case.selection
-$script:Launch = $null
 $script:SetCalls = 0
+$script:ReadCalls = 0
+$script:UnexpectedCalls = 0
 function Get-CerUserCli { return $script:UserCli }
 function Set-CerUserCli {
-    param([AllowNull()][string]$Value)
+    param([AllowNull()][object]$Value)
     $script:SetCalls++
     if ($case.fail_set) { throw 'fixture registry write denied' }
-    $script:UserCli = if ($Value) { $Value } else { $null }
+    if (-not $case.ignore_set) { $script:UserCli = $Value }
 }
-function Get-CerHostSelectionPath { return $script:SelectionFile }
-$script:WriteSelection = (Get-Command Write-CerHostSelection).ScriptBlock
-function Write-CerHostSelection {
-    param([string]$Path, $Record)
-    if ($script:InterruptAt -eq 'after_env' -and
-        'transition_cli' -notin $Record.PSObject.Properties.Name) {
-        $script:InterruptAt = $null
-        throw 'fixture interrupted before selection finalization'
-    }
-    & $script:WriteSelection $Path $Record
-    if ($script:InterruptAt -eq 'before_env') {
-        $script:InterruptAt = $null
-        throw 'fixture interrupted before environment update'
-    }
-}
-function Get-AppxPackage { return $case.packages }
-function Get-Process { if ($case.running) { [pscustomobject]@{Id=123;Name='ChatGPT'} } }
-function Start-Process {
-    param([string]$FilePath)
-    $script:Launch = @{desktop=$FilePath;cli=$env:CODEX_CLI_PATH}
-}
+function Get-CerHostSelectionPath { $script:ReadCalls++; return $case.selection }
+function Get-AppxPackage { $script:UnexpectedCalls++; throw 'unexpected package discovery' }
+function Get-Process { $script:UnexpectedCalls++; throw 'unexpected process inspection' }
+function Start-Process { $script:UnexpectedCalls++; throw 'unexpected launch' }
 $env:CODEX_CLI_PATH = 'inherited-process-value'
-$errors = @()
+$errorText = $null
 $reports = @()
-$snapshots = @()
-foreach ($action in $case.actions) {
-    $script:InterruptAt = $action.interrupt_at
-    if ('change_user' -in $action.PSObject.Properties.Name) {
-        $script:UserCli = $action.change_user
-    }
-    try { $reports += @(Invoke-CerHost -Arguments @($action.args)) }
-    catch { $errors += $_.Exception.Message }
-    $saved = if (Test-Path -LiteralPath $script:SelectionFile) {
-        Get-Content -LiteralPath $script:SelectionFile -Raw | ConvertFrom-Json
-    } else { $null }
-    $snapshots += @{user_cli=$script:UserCli;record=$saved}
-}
-$record = if (Test-Path -LiteralPath $script:SelectionFile) {
-    Get-Content -LiteralPath $script:SelectionFile -Raw | ConvertFrom-Json
-} else { $null }
-[pscustomobject]@{reports=$reports;errors=$errors;user_cli=$script:UserCli;
-    record=$record;launch=$script:Launch;set_calls=$script:SetCalls;snapshots=$snapshots;
+try { $reports = @(Invoke-CerHost -Arguments @($case.arguments)) }
+catch { $errorText = $_.Exception.Message }
+[pscustomobject]@{reports=$reports;error=$errorText;user_cli=$script:UserCli;
+    set_calls=$script:SetCalls;read_calls=$script:ReadCalls;unexpected_calls=$script:UnexpectedCalls;
     process_cli=$env:CODEX_CLI_PATH} | ConvertTo-Json -Depth 8 -Compress
 ''', encoding='utf-8')
-        p = subprocess.run([PWSH, '-NoProfile', '-NonInteractive', '-File', str(harness)],
-                           env=dict(self.env, CER_LAUNCH_TEST_DATA=json.dumps(data)),
-                           capture_output=True, text=True, encoding='utf-8', timeout=30)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        return json.loads(p.stdout)
-
-    def desktop_package(self, version, *, complete=True):
-        package = self.project / ('desktop-' + version)
-        (package / 'app').mkdir(parents=True)
-        if complete:
-            (package / 'app' / 'ChatGPT.exe').write_bytes(b'fixture not executed')
-        return dict(Version=version, InstallLocation=str(package))
-
-    def test_host_discovers_newest_package_without_version_pinned_path(self):
-        bundle, _, _ = self.host_bundle()
-        packages = [self.desktop_package('26.1021.999.0'), self.desktop_package('26.1021.3705.0')]
-        result = self.host_scenario([dict(args=[str(bundle), '--dry-run'])], packages=packages)
-        self.assertEqual(result['errors'], [])
-        report = json.loads(result['reports'][0])
-        self.assertEqual(Path(report['desktop']), Path(packages[1]['InstallLocation']) / 'app/ChatGPT.exe')
-        self.assertIsNone(result['record'])
-        self.assertIsNone(result['launch'])
-
-    def test_host_does_not_fall_back_from_broken_current_package(self):
-        bundle, _, _ = self.host_bundle()
-        packages = [self.desktop_package('1.0'), self.desktop_package('2.0', complete=False)]
-        result = self.host_scenario([dict(args=[str(bundle), '--dry-run'])], packages=packages)
-        self.assertIn('incomplete', result['errors'][0])
-        self.assertIsNone(result['launch'])
-
-    def test_host_missing_explicit_desktop_explains_auto_discovery(self):
-        bundle, _, _ = self.host_bundle()
-        p = self.invoke('host', str(bundle), str(self.root / 'removed-version.exe'), '--dry-run')
-        self.assertNotEqual(p.returncode, 0)
-        self.assertIn('Omit it to discover', p.stderr)
-
-    def test_host_persist_is_idempotent_and_keeps_original_backup(self):
-        bundle, desktop, _ = self.host_bundle()
-        persist = dict(args=[str(bundle), str(desktop), '--persist'])
-        result = self.host_scenario([persist, persist], user_cli='C:\\previous\\codex.exe', running=True)
-        self.assertEqual(result['errors'], [])
-        self.assertEqual(result['user_cli'], str(bundle / 'codex.exe'))
-        self.assertEqual(result['record']['previous_cli'], 'C:\\previous\\codex.exe')
+        result = subprocess.run([PWSH, '-NoProfile', '-NonInteractive', '-File', str(harness)],
+                                env=dict(self.env, CER_LAUNCH_TEST_DATA=json.dumps(data)),
+                                capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = json.loads(result.stdout)
+        result['record'] = json.loads(state.read_text()) if state.is_file() else None
+        self.assertEqual(result['unexpected_calls'], 0)
         self.assertEqual(result['process_cli'], 'inherited-process-value')
-        self.assertIsNone(result['launch'])
+        return result
 
-    def test_host_restore_preserves_absence_and_previous_value(self):
-        bundle, desktop, _ = self.host_bundle()
-        for previous in (None, 'C:\\previous\\codex.exe'):
-            with self.subTest(previous=previous):
-                result = self.host_scenario([
-                    dict(args=[str(bundle), str(desktop), '--persist']), dict(args=['--restore'])
-                ], user_cli=previous)
-                self.assertEqual(result['errors'], [])
-                self.assertEqual(result['user_cli'], previous)
-                self.assertIsNone(result['record'])
+    def test_custom_host_selection_and_launch_are_rejected_before_state_reads(self):
+        record = self.selection_record()
+        bundle = str(self.project / 'existing or missing bundle')
+        desktop = str(self.project / 'ChatGPT.exe')
+        for arguments in ([], [bundle], [bundle, desktop], [bundle, '--persist'],
+                          [bundle, desktop, '--persist', '--dry-run'], ['--persist'],
+                          ['--dry-run'], ['--restore', bundle], ['--restore', '--persist'],
+                          ['--restore', '--restore'], ['--restore', '--dry-run', '--dry-run'],
+                          ['--restore', '--unknown'], ['--RESTORE']):
+            with self.subTest(arguments=arguments):
+                result = self.host_scenario(arguments, record=record, user_cli='external-cli')
+                self.assertIn('official Codex app', result['error'])
+                self.assertEqual(result['read_calls'], 0)
+                self.assertEqual(result['set_calls'], 0)
+                self.assertEqual(result['record'], record)
+                self.assertEqual(result['user_cli'], 'external-cli')
+        result = self.invoke('host', bundle, desktop, '--dry-run')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('official Codex app', result.stderr)
+        self.assertFalse((Path(self.env['CODEX_HOME']) / 'hosts/selection.json').exists())
 
-    def test_host_persistence_previews_do_not_apply_changes(self):
-        bundle, desktop, _ = self.host_bundle()
-        result = self.host_scenario([dict(args=[str(bundle), str(desktop), '--persist', '--dry-run'])])
-        self.assertEqual(result['errors'], [])
+    def test_host_restore_preserves_previous_value_and_interrupted_states(self):
+        for previous in (None, r'C:\previous\codex.exe'):
+            for state in ('selected', 'before_environment', 'after_environment', 'already_restored', 'null_transition'):
+                with self.subTest(previous=previous, state=state):
+                    record = self.selection_record(previous_cli=previous)
+                    current = record['cli']
+                    if state in ('before_environment', 'after_environment'):
+                        record['transition_cli'] = r'C:\older host\codex.exe'
+                        if state == 'before_environment':
+                            current = record['transition_cli']
+                    elif state == 'already_restored':
+                        current = previous
+                    elif state == 'null_transition':
+                        record['transition_cli'] = None
+                        current = None
+                    result = self.host_scenario(['--restore'], record=record, user_cli=current)
+                    self.assertIsNone(result['error'])
+                    self.assertEqual(result['user_cli'], previous)
+                    self.assertIsNone(result['record'])
+                    self.assertEqual(result['set_calls'], int(current != previous))
+                    self.assertEqual(json.loads(result['reports'][0])['status'], 'RESTORED')
+
+    def test_host_restore_preview_preserves_environment_and_owned_record(self):
+        for arguments in (['--restore', '--dry-run'], ['--dry-run', '--restore']):
+            for current in (None, r'C:\legacy\codex.exe'):
+                with self.subTest(arguments=arguments, current=current):
+                    record = self.selection_record(cli=r'C:\legacy\codex.exe')
+                    result = self.host_scenario(arguments, record=record, user_cli=current)
+                    self.assertIsNone(result['error'])
+                    self.assertEqual(result['set_calls'], 0)
+                    self.assertEqual(result['user_cli'], current)
+                    self.assertEqual(result['record'], record)
+                    self.assertEqual(json.loads(result['reports'][0])['status'], 'RESTORE_PREVIEW')
+
+    def test_host_restore_preserves_external_changes_including_null(self):
+        for transition in (False, True):
+            for current in (None, r'C:\custom\codex.exe'):
+                for preview in (False, True):
+                    with self.subTest(transition=transition, current=current, preview=preview):
+                        record = self.selection_record(previous_cli=r'C:\previous\codex.exe')
+                        if transition:
+                            record['transition_cli'] = r'C:\older host\codex.exe'
+                        arguments = ['--restore'] + (['--dry-run'] if preview else [])
+                        result = self.host_scenario(arguments, record=record, user_cli=current)
+                        self.assertIn('changed outside', result['error'])
+                        self.assertEqual(result['user_cli'], current)
+                        self.assertEqual(result['record'], record)
+                        self.assertEqual(result['set_calls'], 0)
+
+    def test_host_restore_rejects_unowned_or_invalid_records_without_mutation(self):
+        records = [self.selection_record(**change) for change in (
+            dict(owner='another-installer'), dict(owner='CER-native-host-selection'),
+            dict(owner=['cer-native-host-selection']),
+            dict(schema=2), dict(schema='1'), dict(schema=True), dict(schema=1.0),
+            dict(cli='relative/codex.exe'), dict(cli=3), dict(previous_cli=3),
+            dict(transition_cli=[]), dict(extra='unowned customization'))]
+        missing_previous = self.selection_record()
+        del missing_previous['previous_cli']
+        records += [missing_previous, [], 'unowned', None]
+        for record in records:
+            with self.subTest(record=record):
+                state = self.root / 'invalid-selection.json'
+                state.write_text(json.dumps(record))
+                before = state.read_bytes()
+                result = self.host_scenario(['--restore'], selection_path=state, user_cli='external-cli')
+                self.assertIsNotNone(result['error'])
+                self.assertEqual(result['set_calls'], 0)
+                self.assertEqual(state.read_bytes(), before)
+                self.assertEqual(result['user_cli'], 'external-cli')
+
+    def test_host_restore_missing_record_and_installed_skill_do_not_write(self):
+        result = self.host_scenario(['--restore'])
+        self.assertIn('No owned', result['error'])
         self.assertEqual(result['set_calls'], 0)
-        self.assertIsNone(result['record'])
-        result = self.host_scenario([
-            dict(args=[str(bundle), str(desktop), '--persist']), dict(args=['--restore', '--dry-run'])
-        ])
-        self.assertEqual(result['errors'], [])
-        self.assertEqual(result['set_calls'], 1)
-        self.assertEqual(result['user_cli'], str(bundle / 'codex.exe'))
-        self.assertIsNotNone(result['record'])
-
-    def test_host_restore_and_reinstall_refuse_external_environment_change(self):
-        bundle, desktop, _ = self.host_bundle()
-        persist = dict(args=[str(bundle), str(desktop), '--persist'])
-        result = self.host_scenario([
-            persist, dict(args=['--restore'], change_user='C:\\custom\\codex.exe'), persist
-        ])
-        self.assertEqual(len(result['errors']), 2)
-        self.assertTrue(all('changed outside' in e for e in result['errors']))
-        self.assertEqual(result['user_cli'], 'C:\\custom\\codex.exe')
-        self.assertEqual(result['record']['cli'], str(bundle / 'codex.exe'))
-
-    def test_host_refuses_unowned_selection_without_mutation(self):
-        bundle, desktop, _ = self.host_bundle()
-        record = {'owner': 'another-installer'}
-        result = self.host_scenario([dict(args=[str(bundle), str(desktop), '--persist'])], record=record)
-        self.assertIn('Unowned', result['errors'][0])
+        record = self.selection_record()
+        result = self.host_scenario(['--restore'], record=record, user_cli=record['cli'], installed=True)
+        self.assertIn('source checkout', result['error'])
+        self.assertEqual(result['read_calls'], 0)
+        self.assertEqual(result['set_calls'], 0)
         self.assertEqual(result['record'], record)
+
+    def test_host_restore_failed_write_or_verification_preserves_backup(self):
+        record = self.selection_record()
+        for failure in ('fail_set', 'ignore_set'):
+            with self.subTest(failure=failure):
+                result = self.host_scenario(['--restore'], record=record,
+                                            user_cli=record['cli'], **{failure: True})
+                self.assertIsNotNone(result['error'])
+                self.assertEqual(result['set_calls'], 1)
+                self.assertEqual(result['user_cli'], record['cli'])
+                self.assertEqual(result['record'], record)
+
+    def test_host_restore_rejects_directory_and_linked_selection_paths(self):
+        directory = self.root / 'directory-selection'
+        directory.mkdir()
+        result = self.host_scenario(['--restore'], selection_path=directory)
+        self.assertIn('must be a file', result['error'])
         self.assertEqual(result['set_calls'], 0)
-
-    def test_host_failed_environment_write_restores_backup_state(self):
-        bundle, desktop, _ = self.host_bundle()
-        result = self.host_scenario([dict(args=[str(bundle), str(desktop), '--persist'])], fail_set=True)
-        self.assertIn('registry write denied', result['errors'][0])
-        self.assertIsNone(result['record'])
-        self.assertIsNone(result['user_cli'])
-
-    def test_host_interrupted_update_can_retry_or_restore_original(self):
-        first, desktop, _ = self.host_bundle()
-        second, _, _ = self.host_bundle('updated host bundle')
-        first_cli, second_cli = str(first / 'codex.exe'), str(second / 'codex.exe')
-        for previous in (None, 'C:\\previous\\codex.exe'):
-            for interruption in ('before_env', 'after_env'):
-                for recovery in ('retry', 'restore'):
-                    with self.subTest(previous=previous, interruption=interruption, recovery=recovery):
-                        update = [str(second), str(desktop), '--persist']
-                        result = self.host_scenario([
-                            dict(args=[str(first), str(desktop), '--persist']),
-                            dict(args=update, interrupt_at=interruption),
-                            dict(args=update if recovery == 'retry' else ['--restore']),
-                        ], user_cli=previous)
-                        self.assertEqual(len(result['errors']), 1)
-                        self.assertIn('fixture interrupted', result['errors'][0])
-                        interrupted = result['snapshots'][1]
-                        self.assertEqual(interrupted['user_cli'],
-                                         first_cli if interruption == 'before_env' else second_cli)
-                        self.assertEqual(interrupted['record']['cli'], second_cli)
-                        self.assertEqual(interrupted['record']['previous_cli'], previous)
-                        self.assertEqual(interrupted['record']['transition_cli'], first_cli)
-                        if recovery == 'retry':
-                            self.assertEqual(result['user_cli'], second_cli)
-                            self.assertEqual(result['record'], dict(owner='cer-native-host-selection',
-                                             schema=1, cli=second_cli, previous_cli=previous))
-                        else:
-                            self.assertEqual(result['user_cli'], previous)
-                            self.assertIsNone(result['record'])
-
-    def test_host_interrupted_update_refuses_unrelated_external_change(self):
-        first, desktop, _ = self.host_bundle()
-        second, _, _ = self.host_bundle('updated host bundle')
-        external = 'C:\\custom\\codex.exe'
-        for interruption in ('before_env', 'after_env'):
-            with self.subTest(interruption=interruption):
-                update = [str(second), str(desktop), '--persist']
-                result = self.host_scenario([
-                    dict(args=[str(first), str(desktop), '--persist']),
-                    dict(args=update, interrupt_at=interruption),
-                    dict(args=['--restore'], change_user=external), dict(args=update),
-                ])
-                self.assertEqual(len(result['errors']), 3)
-                self.assertTrue(all('changed outside' in error for error in result['errors'][1:]))
-                self.assertEqual(result['user_cli'], external)
-                self.assertEqual(result['record'], result['snapshots'][1]['record'])
-
-    def test_host_completed_update_does_not_trust_former_selection(self):
-        first, desktop, _ = self.host_bundle()
-        second, _, _ = self.host_bundle('updated host bundle')
-        update = [str(second), str(desktop), '--persist']
-        result = self.host_scenario([
-            dict(args=[str(first), str(desktop), '--persist']), dict(args=update),
-            dict(args=['--restore'], change_user=str(first / 'codex.exe')), dict(args=update),
-        ])
-        self.assertEqual(len(result['errors']), 2)
-        self.assertTrue(all('changed outside' in error for error in result['errors']))
-        self.assertNotIn('transition_cli', result['record'])
-        self.assertEqual(result['user_cli'], str(first / 'codex.exe'))
-        self.assertIsNone(result['record']['previous_cli'])
-
-    def test_host_saved_selection_launch_discovers_package_and_restores_process_env(self):
-        bundle, desktop, _ = self.host_bundle()
-        package = self.desktop_package('26.1021.3705.0')
-        result = self.host_scenario([
-            dict(args=[str(bundle), str(desktop), '--persist']), dict(args=[])
-        ], packages=[package])
-        self.assertEqual(result['errors'], [])
-        self.assertEqual(result['launch']['cli'], str(bundle / 'codex.exe'))
-        self.assertEqual(Path(result['launch']['desktop']), Path(package['InstallLocation']) / 'app/ChatGPT.exe')
-        self.assertEqual(result['process_cli'], 'inherited-process-value')
-
-    def test_host_launch_refuses_running_desktop(self):
-        bundle, desktop, _ = self.host_bundle()
-        result = self.host_scenario([dict(args=[str(bundle), str(desktop)])], running=True)
-        self.assertIn('Close the desktop', result['errors'][0])
-        self.assertIsNone(result['launch'])
-
-    def test_host_saved_launch_preserves_external_environment_change(self):
-        bundle, desktop, _ = self.host_bundle()
-        result = self.host_scenario([
-            dict(args=[str(bundle), str(desktop), '--persist']),
-            dict(args=[], change_user='C:\\custom\\codex.exe')
-        ])
-        self.assertIn('refusing the saved selection', result['errors'][0])
-        self.assertIsNone(result['launch'])
-        self.assertEqual(result['user_cli'], 'C:\\custom\\codex.exe')
-
-    def test_host_changed_bundle_cannot_be_persisted(self):
-        bundle, desktop, _ = self.host_bundle()
-        (bundle / 'codex.exe').write_bytes(b'changed')
-        result = self.host_scenario([dict(args=[str(bundle), str(desktop), '--persist'])])
-        self.assertIn('No desktop fallback', result['errors'][0])
-        self.assertEqual(result['set_calls'], 0)
-        self.assertIsNone(result['record'])
-
-    def test_host_restore_after_interrupted_cleanup_does_not_overwrite_environment(self):
-        bundle, _, _ = self.host_bundle()
-        record = dict(owner='cer-native-host-selection', schema=1,
-                      cli=str(bundle / 'codex.exe'), previous_cli=None)
-        result = self.host_scenario([dict(args=['--restore'])], record=record)
-        self.assertEqual(result['errors'], [])
-        self.assertIsNone(result['record'])
-        self.assertIsNone(result['user_cli'])
-
-    def test_host_preview_verifies_files_without_starting_or_setting_environment(self):
-        bundle, desktop, _ = self.host_bundle()
-        before = dict(os.environ)
-        p = self.invoke('host', str(bundle), str(desktop), '--dry-run')
-        self.assertEqual(p.returncode, 0, p.stderr)
-        report = json.loads(p.stdout)
-        self.assertEqual(report['status'], 'VERIFIED_FILES_ONLY')
-        self.assertEqual(report['live_admission'], 'UNKNOWN')
-        self.assertEqual(os.environ, before)
-
-    def test_host_missing_or_changed_binary_cannot_fall_back(self):
-        bundle, desktop, _ = self.host_bundle()
-        for payload in (b'changed official binary', None):
-            if payload is None:
-                (bundle / 'codex.exe').unlink()
-            else:
-                (bundle / 'codex.exe').write_bytes(payload)
-            p = self.invoke('host', str(bundle), str(desktop), '--dry-run')
-            self.assertNotEqual(p.returncode, 0)
-            self.assertIn('No desktop fallback', p.stderr)
-
-    def test_host_rejects_legacy_manifest_and_missing_auxiliary(self):
-        bundle, desktop, manifest = self.host_bundle()
-        (bundle / 'codex-code-mode-host.exe').unlink()
-        p = self.invoke('host', str(bundle), str(desktop), '--dry-run')
-        self.assertNotEqual(p.returncode, 0)
-        manifest.pop('admission_contract')
-        (bundle / 'install.json').write_text(json.dumps(manifest))
-        p = self.invoke('host', str(bundle), str(desktop), '--dry-run')
-        self.assertNotEqual(p.returncode, 0)
-        self.assertIn('legacy manifests', p.stderr)
-
-    def test_host_rejects_path_escape_in_manifest(self):
-        bundle, desktop, manifest = self.host_bundle()
-        manifest['files']['../outside.exe'] = '0' * 64
-        (bundle / 'install.json').write_text(json.dumps(manifest))
-        p = self.invoke('host', str(bundle), str(desktop), '--dry-run')
-        self.assertNotEqual(p.returncode, 0)
-        self.assertIn('Invalid host manifest', p.stderr)
+        target = self.root / 'target'
+        target.mkdir()
+        record = self.selection_record()
+        selection = target / 'selection.json'
+        selection.write_text(json.dumps(record))
+        junction = self.root / 'linked-hosts'
+        command = "New-Item -ItemType Junction -Path '" + str(junction).replace("'", "''") + "' -Target '" + str(target).replace("'", "''") + "' | Out-Null"
+        linked = subprocess.run([PWSH, '-NoProfile', '-NonInteractive', '-Command', command],
+                                env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(linked.returncode, 0, linked.stderr)
+        for state in (junction / 'selection.json', junction):
+            with self.subTest(state=state):
+                result = self.host_scenario(['--restore'], selection_path=state, user_cli=record['cli'])
+                self.assertIn('must not be links', result['error'])
+                self.assertEqual(result['set_calls'], 0)
+                self.assertEqual(json.loads(selection.read_text()), record)
 
     def test_valid_override_and_clean_json_stdout(self):
         p = self.invoke('doctor', '--source-tree', str(ROOT), '--json')
@@ -394,6 +279,16 @@ $record = if (Test-Path -LiteralPath $script:SelectionFile) {
         p = self.invoke('install', '--scope', 'project', '--project-root', str(self.project), '--dry-run')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(list(self.project.iterdir()), [])
+
+    def test_read_forwards_paths_with_spaces_without_state_writes(self):
+        source = self.project / "O'Brien source.txt"
+        source.write_text('launcher reader fixture\n', encoding='utf-8')
+        p = self.invoke('read', 'read', '--root', str(self.project), '--path', source.name)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('launcher reader fixture', p.stdout)
+        self.assertNotIn('CER Python', p.stderr)
+        self.assertEqual(list(self.project.iterdir()), [source])
+        self.assertFalse(Path(self.env['CODEX_HOME']).exists())
 
     def test_missing_explicit_override_does_not_fall_back(self):
         env = dict(self.env, CER_PYTHON=str(self.root / 'missing.exe'))

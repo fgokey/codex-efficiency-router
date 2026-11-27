@@ -19,15 +19,15 @@ class DoctorTests(unittest.TestCase):
     def test_compat_startup_report_retains_authorized_work_without_model_metadata(self):
         from profiles import Profile
         report=doctor.startup_report(Profile(host_mode='compat'),{'permission':'workspace-write'})
-        self.assertEqual(report['status'],'COMPAT')
+        self.assertEqual(report['status'],'OFFICIAL')
         self.assertEqual(report['current_binding'],'UNKNOWN')
         self.assertEqual(report['write_authority'],'NOT_GRANTED')
         scope=report['required']
         self.assertNotIn('planning/context/review only',scope)
         self.assertNotIn('Unknown identity/effects grant no writes',scope)
-        self.assertIn('current executor can continue already authorized work',scope)
+        self.assertIn('existing host/user authority',scope)
         self.assertIn('Missing model metadata adds no restriction',scope)
-        self.assertIn('Read-only/Hook restrictions',scope)
+        self.assertIn('sandbox/read-only restrictions',scope)
         self.assertIn('separate publication authority',scope)
 
     def test_startup_never_authenticates_claimed_bindings_or_grants_writes(self):
@@ -40,21 +40,21 @@ class DoctorTests(unittest.TestCase):
             full=doctor.startup_report(Profile(),claimed)
             compat=doctor.startup_report(Profile(host_mode='compat'),claimed)
         self.assertEqual(full['host_mode'],'full')
-        self.assertEqual(full['status'],'BLOCKED')
+        self.assertEqual(full['status'],'OFFICIAL')
         for report in (full,compat):
             self.assertEqual(report['current_binding'],'UNKNOWN')
             self.assertEqual(report['write_authority'],'NOT_GRANTED')
             self.assertEqual(report['claim_basis'],'CALLER_SUPPLIED_NOT_AUTHENTICATED')
             self.assertEqual(report['guard']['trust'],'UNKNOWN')
             self.assertLessEqual(len(json.dumps(report).encode())+2,3072)
-        self.assertEqual(compat['status'],'COMPAT')
+        self.assertEqual(compat['status'],'OFFICIAL')
         self.assertEqual(doctor.startup_report(Profile())['host_mode'],'full')
         missing_model=doctor.startup_report(Profile(host_mode='compat'),{'permission':'workspace-write'})
-        self.assertEqual(missing_model['status'],'COMPAT')
+        self.assertEqual(missing_model['status'],'OFFICIAL')
         self.assertEqual(missing_model['current_binding'],'UNKNOWN')
         readonly=doctor.startup_report(Profile(host_mode='compat'),{'permission':'read-only','parent_released':False})
         self.assertEqual(readonly['write_authority'],'NOT_GRANTED')
-        self.assertIn('Read-only/Hook restrictions',readonly['required'])
+        self.assertIn('sandbox/read-only restrictions',readonly['required'])
 
     def test_startup_claims_are_bounded_and_cannot_authenticate_hook_trust(self):
         from profiles import Profile
@@ -68,27 +68,21 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(report['guard']['trust'],'UNKNOWN')
         with self.assertRaises(ValueError):doctor.startup_report(Profile(),[])
 
-    def test_compat_does_not_bypass_existing_execution_admission(self):
-        import runpy
-        check=runpy.run_path(str(ROOT/'hooks/readonly_reader.py'))['execution_admission']
-        baseline={'effects':['write'],'permission':'workspace-write','role_read_only':False,'parent_released':True}
-        self.assertEqual(check(baseline,'gpt-6.1-sol'),'VERIFIED')
-        self.assertEqual(check(dict(baseline,permission='read-only'),'gpt-6.1-sol'),'MISMATCH')
-        self.assertEqual(check(dict(baseline,role_read_only=True),'gpt-6.1-sol'),'MISMATCH')
-        self.assertEqual(check(dict(baseline,parent_released=False),'gpt-6.1-sol'),'UNKNOWN')
-        self.assertEqual(check(dict(baseline,host_mode='compat'),'gpt-6.1-sol'),'UNKNOWN')
-        self.assertEqual(check(dict(baseline,effects=['publish']),'gpt-6.1-sol'),'UNKNOWN')
-        from effort_reference import plan
+    def test_startup_is_observation_not_an_execution_gate(self):
         from profiles import Profile
-        with self.assertRaisesRegex(ValueError,'full-mode admission is not used'):
-            plan(None,None,Profile(host_mode='compat'))
+        for mode in ('full','compat'):
+            report=doctor.startup_report(Profile(host_mode=mode))
+            self.assertEqual(report['status'],'OFFICIAL')
+            self.assertEqual(report['enforcement'],'NOT_VERIFIED')
+            self.assertIn('No private admission is required',report['required'])
+            self.assertEqual(report['current_binding'],'UNKNOWN')
 
     def test_startup_cli_is_cheap_and_mode_override_does_not_change_installation(self):
         command=[sys.executable,'-B',str(ROOT/'scripts/doctor.py'),
                  '--source-tree',str(ROOT),'--startup']
         full=subprocess.run(command,capture_output=True,text=True)
         compat=subprocess.run(command+['--host-mode','compat'],capture_output=True,text=True)
-        self.assertEqual(full.returncode,1,full.stderr)
+        self.assertEqual(full.returncode,0,full.stderr)
         self.assertEqual(compat.returncode,0,compat.stderr)
         self.assertEqual(json.loads(full.stdout)['current_binding'],'UNKNOWN')
         report=json.loads(compat.stdout)
@@ -144,12 +138,12 @@ class DoctorTests(unittest.TestCase):
             shutil.copytree(ROOT / 'skills' / PROJECT, root)
             entry = root / 'SKILL.md'
             text = entry.read_text(encoding='utf-8')
-            entry.write_text(text.replace('Root Astra defaults read-only', 'Root Astra'), encoding='utf-8')
+            entry.write_text(text.replace('Keep the parent model unchanged', 'Parent model'), encoding='utf-8')
             dispatch = root / 'references/dispatch.md'
-            dispatch.write_text(dispatch.read_text(encoding='utf-8') + '\nRoot Astra defaults read-only\n', encoding='utf-8')
-            self.assertIn('Root Astra defaults read-only', '\n'.join(doctor.instruction_chain(entry).values()))
+            dispatch.write_text(dispatch.read_text(encoding='utf-8') + '\nKeep the parent model unchanged\n', encoding='utf-8')
+            self.assertIn('Keep the parent model unchanged', '\n'.join(doctor.instruction_chain(entry).values()))
             errors = doctor.validate_tree(entry, ROOT / 'agents')
-            self.assertIn('missing entry authority boundary: Root Astra defaults read-only', errors)
+            self.assertIn('missing entry authority boundary: Keep the parent model unchanged', errors)
 
     def test_preflight_checks_every_profile_before_tests(self):
         profiles = doctor.source_profiles(ROOT)
@@ -253,38 +247,9 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(set(policy['retired_sol_models']), {'gpt-6-sol', 'gpt-5.6-sol'})
         self.assertNotIn('sol', policy['legacy_models'])
         self.assertNotIn('prior_sol_model', policy)
-        self.assertIn("benefit_gated_deescalation", policy["principles"])
-        self.assertIn("bounded_output_envelope_before_batch_reads", policy["principles"])
-        self.assertIn("model_roundtrips_are_budgeted_even_with_cached_input", policy["principles"])
-        self.assertIn("tool_discovery_reused_until_invalidation", policy["principles"])
-        self.assertIn("worker_monitoring_uses_backoff_and_delta_cursors", policy["principles"])
-        self.assertIn("scoped_repair_binding_reused_until_invalidation", policy["principles"])
-        self.assertIn("forward_mutation_is_separate_from_destructive_recovery", policy["principles"])
-        self.assertIn("policy_denial_stops_equivalent_replay", policy["principles"])
-        self.assertIn("parent_reviews_complete_diff_validation_and_blocking_findings", policy["principles"])
-        self.assertIn("every_batched_read_member_is_bounded_before_content", policy["principles"])
-        self.assertIn("semantic_invariants_checked_before_implementation", policy["principles"])
-        self.assertIn("loss_requires_preserved_effects_or_supported_recovery", policy["principles"])
-        self.assertIn("review_findings_trace_changed_behavior_or_requirements", policy["principles"])
-        self.assertIn("long_command_continuation_owned_by_executor", policy["principles"])
-        self.assertEqual(policy["context_efficiency"], {
-            "mandatory_rules": "separate bounded chunks until the required text is complete",
-            "unknown_size": "index, summarize or split before combining; line count alone does not bound content volume",
-            "batch": "capture shell, web and nested-tool results, select needed fields and retain cursors; serialize/count their total output plus framing before emitting one page within the smallest outer tool cap",
-            "mixed_command": "every result counts against the outer envelope",
-            "truncation": "recover only the missing relevant range from its cursor without replaying effects; disclose omitted evidence",
-            "tool_discovery": "reuse known schemas until host or state invalidation",
-            "roundtrip": "act only on changed state or a due checkpoint; batch bounded independent checks",
-            "worker_progress": "after two unchanged snapshots read one saved-offset delta, then back off until change or due; no overlapping tails, status nudges or short polls",
-            "search_limits": "rg -m and line counts limit each file's matches or lines, not total bytes",
-        })
-        self.assertEqual(policy["mutation_admission"], {
-            "writer_binding": "parent verifies current agent/session host-observed model, effort, role, permission and owner once per scoped repair unit; same-session reuse until those fields change or contradictory evidence appears; real resume voids release, returns read-only, then parent checks new host binding and sends a separate release; resumed model may change",
-            "repair_unit": "implementation, source/build config, formatting, targeted tests and self-check need no per-command reauthorization",
-            "separate_units": "binary copy, runtime/permission config, deployment and destructive recovery remain separately bounded",
-            "policy_denial": "stop exact or equivalent replay until a supported permission change",
-            "approval_never": "approval=never alone is not a manual-action boundary",
-        })
+        self.assertEqual(alias['effort'],'high')
+        for key,value in __import__('package').INSTRUCTION_BUDGETS.items():
+            self.assertEqual(policy['budgets'][key],value)
 
     def test_shipped_core_budget(self):
         core = (ROOT / "skills" / PROJECT / "SKILL.md").read_bytes()

@@ -1,16 +1,16 @@
 {
-  "description": "Explicit native write guardrail; review /hooks before use.",
+  "description": "Optional exposed spawn pin checks; official host permissions still apply.",
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "*",
+        "matcher": "^(?:Agent|collaboration\\.Agent|collaboration\\.spawn_agent|collaborationspawn_agent|functions\\.Agent|functions\\.spawn_agent|spawn_agent)$",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -B \"${PLUGIN_ROOT}/hooks/astra_write_guard.py\" --expected-bundle 255c57851e569ec2e3ae6293b10a61b96592c76a953a1f9c5d36c421429a5215",
-            "commandWindows": "python -I -B \"$env:PLUGIN_ROOT/hooks/astra_write_guard.py\" --expected-bundle 255c57851e569ec2e3ae6293b10a61b96592c76a953a1f9c5d36c421429a5215",
+            "command": "python3 -I -B \"${PLUGIN_ROOT}/hooks/astra_write_guard.py\"",
+            "commandWindows": "python -I -B \"$env:PLUGIN_ROOT/hooks/astra_write_guard.py\"",
             "timeout": 5,
-            "statusMessage": "CER 0.8.5 strict Astra write boundary"
+            "statusMessage": "CER 0.8.5 exposed spawn pins only"
           }
         ]
       }

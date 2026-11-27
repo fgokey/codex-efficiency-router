@@ -19,14 +19,15 @@ import zipfile
 from release_identity import ROOT, source_identity, sha, canonical
 
 
-def plugin_hooks(identity):
-    suffix = ' --expected-bundle ' + identity['guard_sha256']
-    return {'description': 'Explicit native write guardrail; review /hooks before use.',
-            'hooks': {'PreToolUse': [{'matcher': '*', 'hooks': [{
+def plugin_hooks(identity, root=ROOT):
+    import runpy
+    matcher = runpy.run_path(str(root / 'hooks/astra_write_guard.py'))['DISPATCH_MATCHER']
+    return {'description': 'Optional exposed spawn pin checks; official host permissions still apply.',
+            'hooks': {'PreToolUse': [{'matcher': matcher, 'hooks': [{
                 'type': 'command',
-                'command': 'python3 -I -B "${PLUGIN_ROOT}/hooks/astra_write_guard.py"' + suffix,
-                'commandWindows': 'python -I -B "$env:PLUGIN_ROOT/hooks/astra_write_guard.py"' + suffix,
-                'timeout': 5, 'statusMessage': f"CER {identity['version']} strict Astra write boundary"}]}]}}
+                'command': 'python3 -I -B "${PLUGIN_ROOT}/hooks/astra_write_guard.py"',
+                'commandWindows': 'python -I -B "$env:PLUGIN_ROOT/hooks/astra_write_guard.py"',
+                'timeout': 5, 'statusMessage': f"CER {identity['version']} exposed spawn pins only"}]}]}}
 
 
 def validate_release(root=ROOT, *, schema=False):
@@ -41,7 +42,7 @@ def validate_release(root=ROOT, *, schema=False):
             errors.append('plugin name/version mismatch')
         if manifest.get('extensions', {}).get('com.openai', {}).get('hooks') != './hooks/hooks.json':
             errors.append('plugin hook path mismatch')
-        if loads((root / 'hooks/hooks.json').read_bytes()) != plugin_hooks(identity):
+        if loads((root / 'hooks/hooks.json').read_bytes()) != plugin_hooks(identity, root):
             errors.append('plugin hook command/version/hash drift; regenerate through --sync-hooks')
         core = (root / 'skills/codex-efficiency-router/SKILL.md').read_text(encoding='utf-8')
         if re.findall(r'<!-- CER version: ([^ ]+) -->', core) != [version]:
@@ -83,18 +84,6 @@ def source_payload(root=ROOT):
                  '.editorconfig', '.gitattributes', '.gitignore', 'plugin.json',
                  'install.sh', 'install.ps1', 'uninstall.sh', 'uninstall.ps1', 'cer.ps1'):
         payload[name] = (root / name).read_bytes()
-    # The install guide links this opt-in host source. Include only the reviewed
-    # patch, never a developer's entire host checkout, binaries or private logs.
-    name = 'host/required-agent-admission.patch'
-    patch = root / name
-    if patch.is_symlink() or patch.parent.is_symlink():
-        raise ValueError('distribution refuses symlinks')
-    if patch.is_file():
-        payload[name] = patch.read_bytes()
-    else:
-        guide = root / 'docs/INSTALL.md'
-        if guide.is_file() and '../' + name in guide.read_text(encoding='utf-8'):
-            raise ValueError('documented host patch is missing from source: ' + name)
     return payload
 
 

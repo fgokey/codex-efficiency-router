@@ -45,13 +45,13 @@ class DocumentedContractTests(unittest.TestCase):
                     for option in re.findall(r'--[a-z][a-z0-9-]*', rest):
                         self.assertIn(option, accepted, f'{filename}: {script}.py {option}')
 
-    def test_exactly_five_roles_match_readme_and_core(self):
+    def test_exactly_five_roles_match_authoritative_preset_table(self):
         self.assertEqual(len(EXPECTED), 5)
         self.assertEqual({p.name for p in (ROOT / 'agents').glob('*.toml')}, set(EXPECTED))
         for filename, (role, model, effort) in EXPECTED.items():
             data = tomllib.loads((ROOT / 'agents' / filename).read_text(encoding='utf-8'))
             self.assertEqual((data['name'], data['model'], data['model_reasoning_effort']), (role, model, effort))
-            for path in ('README.md', 'README.zh-CN.md', f'skills/{PROJECT}/references/effort.md'):
+            for path in (f'skills/{PROJECT}/references/effort.md',):
                 rows = [line for line in (ROOT / path).read_text(encoding='utf-8').splitlines()
                         if line.startswith('|') and f'`{role}`' in line]
                 self.assertEqual(len(rows), 1, (path, role))
@@ -99,104 +99,85 @@ class DocumentedContractTests(unittest.TestCase):
                 self.assertNotEqual(bad, original); path.write_text(bad, encoding='utf-8')
                 self.assertTrue(any('frontmatter' in e for e in doctor.validate_tree(path, ROOT / 'agents')))
 
-    def test_core_safety_contract_survives_compression(self):
-        self.requires('Unknown identity/effects grant no writes', 'NEVER write, build, test',
-                      'No classifier call, nested model CLI/API', 'no-subagent and no-escalation',
-                      'Never weaken assertions', 'required gaps remain PARTIAL/BLOCKED',
-                      'same admitted executor', 'contextual value AND net benefit')
+    def test_official_workflow_has_no_private_gate_or_global_parent_lock(self):
+        self.requires('Keep the parent model unchanged', 'Simple authorized parent operations stay local',
+                      'Actual sandbox, read-only roles and user permissions prevail',
+                      'missing model metadata adds no restriction', 'No classifier call, nested model CLI/API')
+        text=contract_text()
+        for obsolete in ('prepare_agent_task', 'admitted_agent_task', 'completion_check',
+                         'Root Astra defaults read-only', 'UNKNOWN/MISMATCH blocks writes', 'HOLD;'):
+            self.assertNotIn(obsolete,text)
+        self.requires('No private completion tool, runtime database/log lookup or identity receipt is required')
 
-    def test_engineering_default_dispatch_pins_complete_routing_parameters(self):
-        self.requires('`cer_auto_<role>` with explicit effort and `fork_turns=none`',
-                      'Sol61/high when difficulty is unknown', 'Confirmed simple work may use medium',
-                      'Verify actual host binding before RELEASE', 'Respect explicit pins',
-                      file='references/effort.md')
+    def test_explicit_overrides_and_role_overlay_are_distinguished(self):
+        self.requires('explicit spawn arguments > agents defaults > parent settings, before role overlay',
+                      'explicit model, reasoning_effort and `fork_turns=none`',
+                      'auto aliases omit effort so explicit effort works',
+                      'Ordinary fixed `sol61_engineer` and `sol_engineer` pin high',
+                      'Requested settings do not prove actual execution', file='references/effort.md')
 
-    def test_auto_dispatch_is_explicit_and_fixed_fallback_is_evidenced(self):
-        self.requires('Choose model and effort jointly', 'observed unavailability',
-                      'exact role/catalog pair', 'Never silently remap',
-                      'Low remains opt-in', file='references/effort.md')
+    def test_engineering_and_review_default_and_supported_adjustment(self):
+        self.requires('Default engineering AND review use Sol61/high',
+                      'confirmed simple work may use medium', 'Low remains opt-in',
+                      'Respect explicit pins', 'never silently remap', file='references/effort.md')
 
-    def test_semantic_loss_and_review_evidence_are_required(self):
-        self.requires('platform/macros, consumers and lifecycle effects', 'loss/eviction/coalescing',
-                      'safe discard/replay/rebuild', 'source evidence or a requirement violation',
-                      'hypotheses/preexisting hazards', 'cannot prove end-to-end correctness',
-                      file='references/quality.md')
+    def test_astra_new_and_existing_tasks_need_both_reasons(self):
+        self.requires('parent explains both why the task is very complex and why Sol61 is unsuitable',
+                      'new work sent to an existing Astra', 'continue does not waive it',
+                      'not globally to a parent sharing its model', file='references/routing.md')
+        astra=tomllib.loads((ROOT/'agents/astra-architect.toml').read_text())
+        self.assertEqual(astra['sandbox_mode'],'read-only')
+        self.assertIn('Always read-only',astra['developer_instructions'])
 
-    def test_failure_chain_review_reaches_assignment_without_general_audit_gate(self):
-        # Loading/coverage contract; behavioral transfer needs independent scenarios.
-        self.requires('before planning/delegating failure-handling work', file='SKILL.md')
-        self.requires('For failure/cleanup fixes',
-                      'ownership/register/publish/cleanup/notify/retry and cleanup failures before edits',
-                      'on-demand early independent review of this bounded chain',
-                      'Test production fault/gray/logger/build/link conditions',
-                      'Complex work: independent final stable review', file='references/quality.md')
-        self.requires('one implementation owner plus an on-demand reviewer',
-                      'chain/rationale/invariants/test boundaries', 'Loaded owner: deltas',
-                      'Batch known findings per revision; send new blockers promptly',
-                      file='references/dispatch.md')
+    def test_full_failure_chain_is_concrete_and_before_edits(self):
+        self.requires('Before edits, state accepted scope and checkable acceptance',
+                      'trigger/request, ownership/register/publish, cancellation/cleanup/notify/retry, and cleanup failures',
+                      'platform/macros, consumers and lifecycle effects',
+                      'loss/eviction/coalescing effects or prove safe discard/replay/rebuild',
+                      'source evidence or a requirement violation',
+                      'Reopen exclusions only on changed evidence/premises', file='references/quality.md')
 
-    def test_astra_does_not_own_long_command_continuations(self):
-        self.requires('Astra uses permitted reads and saved evidence, never `write_stdin`',
-                      'Executors own long commands/continuation', file='references/dispatch.md')
+    def test_parent_reviews_production_changes_and_rework(self):
+        self.requires('actual production diff plus critical source and test evidence, including parent-written changes',
+                      'child reports alone do not suffice', 'Send concrete rework to the owner',
+                      'explicitly re-review the changed result and failed/affected checks',
+                      'Begin independent review early', 'owner continues independent work', file='references/dispatch.md')
 
-    def test_native_change_review_preserves_write_and_delivery_evidence(self):
-        self.requires('all roots, exact paths/status/diffs and prior dirt', 'accepts integration',
-                      'never fake a badge or edit for attribution', file='references/dispatch.md')
-        for filename in ('luna-worker.toml', 'terra-executor.toml', 'sol-engineer.toml'):
-            instructions = tomllib.loads((ROOT / 'agents' / filename).read_text())['developer_instructions']
-            for phrase in ('roots', 'exact paths/status/diff', 'owned/prior dirt', 'current evidence', 'never parent completion'):
-                self.assertIn(phrase, instructions)
+    def test_unit_context_and_deltas_preserve_ownership(self):
+        self.requires('Check authority, exclusive scope and capacity', 'unit-specific context',
+                      'facts/assumptions', 'revision/dirt', 'chain/rationale/invariants/test boundaries',
+                      'Loaded owner: deltas', 'do not resend unchanged rules or reports',
+                      'Delegate units, not commands', 'no auto-revert', file='references/dispatch.md')
+        for filename in EXPECTED:
+            text=tomllib.loads((ROOT/'agents'/filename).read_text())['developer_instructions']
+            for boundary in ('Read repo rules', 'critical gaps block affected work', 'retry history across workers',
+                             'PASS/PARTIAL/BLOCKED', 'never parent completion', 'UNKNOWN'):
+                self.assertIn(boundary,text,filename)
+            for obsolete in ('RELEASED', 'HOLD:', 'binding ref', 'Parent releases'):
+                self.assertNotIn(obsolete,text,filename)
 
-    def test_native_badge_support_is_separate_from_write_authority(self):
-        self.requires('Optional native file-change attribution; honor requests',
-                      'never fake a badge', 'UNKNOWN/MISMATCH blocks writes',
-                      file='references/dispatch.md')
+    def test_native_reads_large_output_and_waits_are_bounded(self):
+        self.requires('Batch independent targeted native reads', 'For large output, Reader',
+                      'preserve exit status, counts, errors and cursors',
+                      'Reader is optional and never a prerequisite for every tool call', file='references/quality.md')
+        self.requires('Wait only after reviewing available work and exhausting independent useful work',
+                      'one native event wait', 'never start another wait cell',
+                      'No polling, repeated progress requests or unchanged checklists', file='references/dispatch.md')
 
-    def test_native_root_astra_boundary_has_no_repair_exception(self):
-        self.requires('Root Astra defaults read-only', 'native admission has no repair exceptions',
-                      'Keep Guard strict', 'Custom-host installation is separate')
-        self.assertNotIn('one bounded local repair unit', contract_text())
+    def test_final_reconciliation_and_q_and_a_do_not_need_stop_loop(self):
+        self.requires('original user goal, accepted scope, all required items and current authority',
+                      'COMPLETE: each requirement has evidence', 'finish unaffected work',
+                      'independent Q&A answer can end its turn without erasing historical engineering work',
+                      'without a Stop loop', 'Never weaken assertions',
+                      'Failed build: no dependent tests or old binaries', file='references/quality.md')
 
-    def test_write_binding_and_reviewable_mutation_are_mandatory(self):
-        self.requires('verify current host model/effort/role/permission/owner before explicit RELEASE',
-                      'UNKNOWN/MISMATCH blocks writes',
-                      'Closed/unloaded/restarted workers need fresh binding',
-                      '`resume_agent` cannot pin them', 'Denial stops equivalent replay',
-                      'never evade `approval=never`', file='references/dispatch.md')
-
-    def test_first_authorized_assignment_contains_the_current_unit_release(self):
-        self.requires('HOLD; verify current host', 'before explicit RELEASE',
-                      'send exact checked prefix/body', 'never grants authority',
-                      'with returned `admitted_dispatch_arguments`',
-                      file='references/dispatch.md')
-
-    def test_controls_are_not_new_work_or_write_authority(self):
-        self.requires('Exact continue/status/stop reuse current receipt/scope/binding without new work',
-                      'Added instructions need admission', 'bare controls are not receipts',
-                      'Wait/interrupt/close remain separate controls', file='references/dispatch.md')
-
-    def test_delivery_owner_requires_existing_user_authority(self):
+    def test_delivery_keeps_existing_user_authority(self):
         self.requires('commit/push/deploy need separate user authority and exact destinations')
-        for name in ('sol-engineer.toml', 'terra-executor.toml'):
-            text = tomllib.loads((ROOT / 'agents' / name).read_text())['developer_instructions']
-            self.assertIn('Commit/push/deploy/publish: user authority', text)
-            self.assertIn('exact repo/ref/destination/checks', text)
-        luna = tomllib.loads((ROOT / 'agents/luna-worker.toml').read_text())['developer_instructions']
-        for phrase in ('No spawning', 'nested model CLI/API', 'self model/effort changes', 'no commit/push/deploy/publish'):
-            self.assertIn(phrase, luna)
-
-    def test_compact_handoff_preserves_rules_and_decision_rationale(self):
-        self.requires('facts/assumptions', 'revision/dirt', 'files/rules', 'chain/rationale/invariants/test boundaries',
-                      'critical gaps block affected work', 'Contrary evidence reopens decisions')
-        for name in EXPECTED:
-            role = tomllib.loads((ROOT / 'agents' / name).read_text())['developer_instructions'].lower()
-            self.assertRegex(role, r'read (?:applicable )?repo(?:sitory)? rules', name)
-            self.assertRegex(role, r'(?:missing critical context blocks|critical (?:context )?gaps block) affected work', name)
-
-    def test_mismatch_recovery_is_reachable_without_low_opt_in(self):
-        self.requires('Resolve MISMATCH at a safe boundary', 'reconcile effects',
-                      'review affected acceptance', 'later VERIFIED does not erase outstanding review',
-                      'Keep attempts and user limits', file='references/effort.md')
+        for filename in EXPECTED:
+            data=tomllib.loads((ROOT/'agents'/filename).read_text())
+            if data['name']!='astra_architect':
+                self.assertIn('Commit/push/deploy/publish: user authority',data['developer_instructions'])
+                self.assertIn('exact repo/ref/destination/checks',data['developer_instructions'])
 
 
 if __name__ == '__main__':

@@ -194,8 +194,8 @@ class QuietCoordinationTests(unittest.TestCase):
     def test_no_persistent_execution_lock_can_poison_a_later_cell(self):
         self.assertNotIn('cerQuietActive', READER['COORDINATION_QUIET_JS'])
         # Actual yielded cell IDs are owned by the host, not inferred from a saved boolean.
-        quality=(ROOT/'skills/codex-efficiency-router/references/quality.md').read_text()
-        self.assertIn('never start another wait cell',quality)
+        dispatch=(ROOT/'skills/codex-efficiency-router/references/dispatch.md').read_text()
+        self.assertIn('never start another wait cell',dispatch)
 
     def test_second_wait_returns_completion_without_a_third_wait(self):
         done=snapshot(status='completed',phase='final_answer',text='finished',
@@ -208,14 +208,13 @@ class QuietCoordinationTests(unittest.TestCase):
     def test_runtime_rules_preserve_boundaries_and_remove_unchanged_probes(self):
         quality=(ROOT/'skills/codex-efficiency-router/references/quality.md').read_text()
         dispatch=(ROOT/'skills/codex-efficiency-router/references/dispatch.md').read_text()
-        for phrase in ('WHOLE wait', 'never start another wait cell',
-                       'No unchanged status/admission/completion polling',
+        for phrase in ('No unchanged status/admission/completion polling',
                        'required gaps remain PARTIAL/BLOCKED'):
             self.assertIn(phrase,quality)
         for phrase in ('one implementation owner plus an on-demand reviewer',
-                       'Delegate that whole unit, not each command',
-                       'An authorized writer updates it, not Astra',
-                       'UNKNOWN/MISMATCH blocks writes'):
+                       'Delegate units, not commands',
+                       'existing host/user authority governs operations',
+                       'No polling, repeated progress requests or unchanged checklists'):
             self.assertIn(phrase,dispatch)
 
     def test_pragma_is_first_and_wait_only_no_mutating_tools(self):

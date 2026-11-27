@@ -105,13 +105,9 @@ def validate_tree(skill_file: Path, agent_dir: Path, profile: Profile = Profile(
     expected_marker = (profile.mode, "enabled" if profile.allow_low else "disabled")
     if MARKER.findall(text) != [expected_marker]:
         errors.append("Skill installation marker does not match manifest/source profile")
-    if ('Host mode: compat.' in text) != (profile.host_mode == 'compat'):
-        errors.append('Skill host mode does not match manifest/source profile')
     core_bytes = len(text.encode("utf-8"))
-    boundaries = (("Actual sandbox/read-only/Hook restrictions prevail", "no new write authority",
-                   "deployment/publication needs separate authority") if profile.host_mode == 'compat' else
-                  ("Root Astra defaults read-only", "Astra leaves and read-only roles NEVER write",
-                   "Unknown identity/effects grant no writes"))
+    boundaries = ("Keep the parent model unchanged", "Actual sandbox, read-only roles and user permissions prevail",
+                  "missing model metadata adds no restriction")
     for required in boundaries:
         if required not in text:
             errors.append(f"missing entry authority boundary: {required}")
@@ -139,20 +135,19 @@ def validate_tree(skill_file: Path, agent_dir: Path, profile: Profile = Profile(
                 errors.append(f"reference not packaged with Skill: {link}")
     try:
         chain = instruction_chain(skill_file)
-        for name in (() if profile.host_mode == "compat" else
-                     ("dispatch", "effort", "quality", "routing")):
+        for name in ("dispatch", "effort", "quality", "routing"):
             if f"references/{name}.md" not in chain:
                 errors.append(f"required policy reference is unreachable: {name}")
     except (OSError, ValueError) as exc:
         errors.append(str(exc))
-    if profile.host_mode == "full" and not has_astra_preset:
+    if not has_astra_preset:
         errors.append("missing Astra preset")
     metadata = skill_file.parent / "agents/openai.yaml"
     if not metadata.is_file():
         errors.append("missing UI/invocation metadata")
-    for filename, expected in (EXPECTED.items() if profile.host_mode == "full" else ()):
+    for filename, expected in EXPECTED.items():
         errors.extend(validate_agent(agent_dir / filename, expected, profile))
-    if profile.host_mode == "full" and profile.mode == "auto":
+    if profile.mode == "auto":
         for filename, expected in AUTO_EXPECTED.items():
             errors.extend(validate_agent(agent_dir / filename, expected, Profile("adaptive")))
     return errors
@@ -171,8 +166,8 @@ def instruction_footprint(skill_file: Path, agent_dir: Path, profile: Profile = 
         p.relative_to(skill_file.parent).as_posix(): len(p.read_text(encoding="utf-8").encode("utf-8"))
         for p in sorted((skill_file.parent / "references").rglob("*.md"))
     }
-    roles = dict(EXPECTED) if profile.host_mode == "full" else {}
-    if profile.host_mode == "full" and profile.mode == "auto":
+    roles = dict(EXPECTED)
+    if profile.mode == "auto":
         roles.update(AUTO_EXPECTED)
     role_bytes = {
         name: len(tomllib.loads((agent_dir / name).read_text(encoding="utf-8"))[
@@ -201,7 +196,7 @@ def validate_catalog(data: object, profile: Profile = Profile()) -> list[str]:
     except ValueError as exc:
         return [str(exc)]
     errors = []
-    for role, model, effort in (EXPECTED.values() if profile.host_mode == "full" else ()):
+    for role, model, effort in EXPECTED.values():
         required = {effort}
         if profile.mode == "adaptive" and role != "astra_architect":
             required = {"medium", "high"}
@@ -291,12 +286,11 @@ def startup_report(profile: Profile, claims: object = None, *, guard: dict | Non
     interfaces = claims.get('interfaces', [])
     if not isinstance(interfaces, list):
         raise ValueError('declared interfaces must be a list')
-    declared = [name for name in ('admitted_agent_task', 'prepare_agent_task', 'read_only')
-                if name in interfaces]
+    declared = [name for name in ('spawn_agent', 'send_message', 'wait_agent') if name in interfaces]
     def registration(value):
         state = (value or {}).get('registration', 'UNKNOWN')
         return state if state in ('ABSENT', 'PRESENT', 'OUTDATED', 'BROKEN') else 'UNKNOWN'
-    return {'status': 'COMPAT' if profile.host_mode == 'compat' else 'BLOCKED',
+    return {'status': 'OFFICIAL',
             'host_mode': profile.host_mode, 'routing_mode': profile.mode,
             'claim_basis': 'CALLER_SUPPLIED_NOT_AUTHENTICATED', 'declarations': declarations,
             'interfaces': {'declared': declared, 'live_availability': 'UNKNOWN'},
@@ -304,11 +298,9 @@ def startup_report(profile: Profile, claims: object = None, *, guard: dict | Non
             'write_authority': 'NOT_GRANTED',
             'guard': {'registration': registration(guard), 'dispatch_registration': registration(dispatch_guard),
                       'basis': 'LOCAL_CONFIG_ONLY', 'trust': 'UNKNOWN', 'coverage': 'NOT_LIVE_VERIFIED'},
-            'required': ('Current trusted host/tool binding and authorized RELEASE before affected full work.'
-                         if profile.host_mode == 'full' else
-                         'Compat policy provides planning/context/review; the current executor can continue already '
-                         'authorized work within existing host/user authority. Missing model metadata adds no restriction. '
-                         'Read-only/Hook restrictions and separate publication authority still apply.'),
+            'required': 'Use official roles and available tools within existing host/user authority. '
+                        'Missing model metadata adds no restriction. Actual sandbox/read-only restrictions '
+                        'and separate publication authority still apply. No private admission is required.',
             'enforcement': 'NOT_VERIFIED'}
 
 
@@ -345,8 +337,7 @@ def main() -> int:
             persisted = profile.host_mode
             if args.host_mode:
                 from dataclasses import replace
-                profile = replace(profile, host_mode=args.host_mode, allow_low=False
-                                  if args.host_mode == 'compat' else profile.allow_low)
+                profile = replace(profile, host_mode=args.host_mode)
             claims = None
             if args.host_context:
                 with args.host_context.open('rb') as stream:
@@ -357,7 +348,7 @@ def main() -> int:
             report = startup_report(profile, claims, guard=guard, dispatch_guard=dispatch_guard)
             report['persisted_host_mode'] = persisted
             print(json.dumps(report, ensure_ascii=True))
-            return int(report['status'] == 'BLOCKED')
+            return 0
         if args.host_mode is not None or args.host_context is not None:
             parser.error('--host-mode/--host-context require --startup')
         if args.preflight:

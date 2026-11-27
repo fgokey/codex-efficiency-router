@@ -42,8 +42,26 @@ class EffortPolicyTests(unittest.TestCase):
             unit_id='unit-b',purpose='new_unit'),'UNKNOWN')
         pinned=S(force_astra=True)
         selection=plan(pinned,context(),ADAPTIVE,explicit_effort='medium')
-        self.assertEqual(check_existing_assignment(pinned,selection.requested,recipient_id='pinned-astra',
-            unit_id='unit-b',purpose='new_unit',selection=selection),'MISMATCH')
+        self.assertEqual(selection.action,'blocked')
+        self.assertIsNone(selection.requested)
+        self.assertEqual(check_existing_assignment(pinned,C('astra','medium'),recipient_id='pinned-astra',
+            unit_id='unit-b',purpose='new_unit'),'MISMATCH')
+
+    def test_luna_and_terra_ultra_cannot_pass_new_or_cached_offline_assignment(self):
+        import hashlib
+        from policy_reference import assignment_pair_known, assignment_policy_sha256
+        for lane,model in (('luna','gpt-6-luna'),('luna','gpt-5.6-luna'),('terra','gpt-5.6-terra')):
+            with self.subTest(model=model):
+                self.assertFalse(assignment_pair_known(model,'ultra'))
+                self.assertTrue(assignment_pair_known(model,'high'))
+                prior={'recipient_id':'child','unit_id':'unit','model':model,'effort':'ultra',
+                       'scope_sha256':hashlib.sha256(b'scope').hexdigest(),
+                       'message_sha256':hashlib.sha256(b'work').hexdigest(),
+                       'policy_sha256':assignment_policy_sha256()}
+                for purpose,message in (('new_unit','work'),('continue','continue'),('status','status'),('stop','stop')):
+                    result=check_existing_assignment(MECHANICAL,C(lane,'ultra',model),recipient_id='child',
+                        unit_id='unit',purpose=purpose,scope='scope',message=message,prior_assignment=prior)
+                    self.assertEqual(result,'UNKNOWN')
 
     def test_old_simple_selection_cannot_certify_new_hard_unit(self):
         for old in (S(),S(uncertainty=0,risk=1,coupling=1,verifiability=3)):
@@ -207,10 +225,11 @@ class EffortPolicyTests(unittest.TestCase):
         c = context(current=C('sol', 'high'), current_sufficient=True)
         self.assertEqual(plan(DATA_TRANSFORM, c, ADAPTIVE, explicit_effort='low').requested, C('luna', 'low'))
 
-    def test_astra_medium_explicit_only_for_bounded_safe_request(self):
+    def test_explicit_astra_pin_cannot_replace_parent_reasons(self):
         s = S(force_astra=True)
         self.assertEqual(recommend(s).effort, 'high')
-        self.assertEqual(plan(s, context(), ADAPTIVE, explicit_effort='medium').requested, C('astra', 'medium'))
+        self.assertEqual(plan(s, context(), ADAPTIVE, explicit_effort='medium').action,'blocked')
+        self.assertEqual(plan(s, context(), ADAPTIVE).action,'blocked')
         self.assertEqual(plan(replace(ASTRA, force_astra=True), context(), ADAPTIVE,
                               explicit_effort='medium').action, 'blocked')
 

@@ -14,25 +14,16 @@ import write_guard as wg
 
 
 class GuardLifecycleTests(unittest.TestCase):
-    def test_compat_preserves_existing_guard_but_cannot_register_or_update_one(self):
+    def test_legacy_host_mode_does_not_change_optional_spawn_coverage(self):
         import manage
         self.runop()
-        manage.install(ROOT,'project',self.root,host_mode='compat')
-        before={str(p):p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
-        for boundary in ('writes','dispatch'):
-            for action in ('install','update'):
-                with self.assertRaisesRegex(ValueError,'compat cannot register/update Guard'):
-                    wg.lifecycle(action,'project',self.root,boundary=boundary,force=True)
-        after={str(p):p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
-        self.assertEqual(after,before)
-        boundary=json.loads((self.directory/'manifest.json').read_text())['boundary']
-        report=wg.inspect_status('project',self.root,boundary)
-        self.assertEqual(report['host_mode'],'compat')
-        self.assertEqual(report['installation_mode'],'compat')
-        self.assertEqual(report['registration'],'PRESENT')
-        self.assertEqual(report['trust'],'UNKNOWN')
+        manage.install(ROOT, 'project', self.root, host_mode='compat')
+        self.runop('update')
+        report = wg.inspect_status('project', self.root)
+        self.assertEqual(report['coverage']['opaque_or_missing_fields'], 'NOT_CHECKED')
+        self.assertEqual(report['trust'], 'UNKNOWN')
         self.runop('remove')
-        skill,_,_=manage.resolve_targets('project',self.root)
+        skill, _, _ = manage.resolve_targets('project', self.root)
         self.assertTrue((skill/'SKILL.md').exists())
 
     def setUp(self):
@@ -61,6 +52,15 @@ class GuardLifecycleTests(unittest.TestCase):
     def test_reinstall_is_idempotent(self):
         self.runop(); before=self.config.read_bytes();count=len(list(self.backups.iterdir()))
         self.runop();self.assertEqual(self.config.read_bytes(),before);self.assertEqual(len(list(self.backups.iterdir())),count)
+
+    def test_status_uses_recorded_interpreter_when_operator_uses_another_python(self):
+        self.runop()
+        before = (self.directory/'manifest.json').read_bytes()
+        boundary = json.loads(before)['boundary']
+        with patch.object(wg.sys, 'executable', str(self.root/'another-python.exe')):
+            status = wg.inspect_status('project', self.root, boundary)
+        self.assertEqual(status['registration'], 'PRESENT', status['errors'])
+        self.assertEqual((self.directory/'manifest.json').read_bytes(), before)
 
     def test_user_modification_blocks_update_and_remove(self):
         self.runop();(self.directory/wg.FILES[0]).write_text('user edit')
@@ -142,8 +142,8 @@ class DispatchLifecycleTests(GuardLifecycleTests):
         self.runop()
         group=json.loads(self.config.read_text())['hooks']['PreToolUse'][0]
         self.assertNotEqual(group['matcher'],'*')
-        self.assertIn('--dispatch-only',group['hooks'][0]['command'])
-        self.assertIn('--policy-root',group['hooks'][0]['command'])
+        self.assertNotIn('--dispatch-only',group['hooks'][0]['command'])
+        self.assertNotIn('--policy-root',group['hooks'][0]['command'])
         status=wg.inspect_status('project',self.root,'dispatch')
         self.assertEqual(status['registration'],'PRESENT')
         self.assertEqual(status['trust'],'UNKNOWN')
@@ -162,6 +162,33 @@ class DispatchLifecycleTests(GuardLifecycleTests):
         self.assertEqual(json.loads(self.config.read_text())['hooks']['PreToolUse'],[foreign,strict])
         wg.lifecycle('remove','project',self.root)
         self.assertEqual(json.loads(self.config.read_text())['hooks']['PreToolUse'],[foreign])
+
+
+    def test_update_replaces_only_owned_legacy_group_and_preserves_private_config(self):
+        self.runop()
+        manifest_path = self.directory/'manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        doc = json.loads(self.config.read_text())
+        legacy = dict(manifest['group'], matcher='*')
+        legacy['hooks'] = [{'type': 'command', 'command': 'legacy private guard --dispatch-only'}]
+        doc['hooks']['PreToolUse'] = [legacy, {'matcher': 'Bash', 'hooks': []}]
+        doc['hooks']['Stop'] = [{'matcher': '*', 'hooks': []}]
+        manifest['group'] = legacy
+        manifest_path.write_text(json.dumps(manifest))
+        self.config.write_text(json.dumps(doc))
+        private_config = self.config.with_name('config.toml')
+        private_config.write_text('agent_admission_hook = "foreign-or-legacy"\n')
+        before = private_config.read_bytes()
+        self.runop('update')
+        updated = json.loads(self.config.read_text())
+        self.assertNotEqual(updated['hooks']['PreToolUse'][0]['matcher'], '*')
+        self.assertEqual(updated['hooks']['PreToolUse'][1:], doc['hooks']['PreToolUse'][1:])
+        self.assertEqual(updated['hooks']['Stop'], doc['hooks']['Stop'])
+        self.assertEqual(private_config.read_bytes(), before)
+        self.assertTrue(list(self.backups.glob('*/changes.json')))
+        self.runop('remove')
+        self.assertEqual(private_config.read_bytes(), before)
+        self.assertEqual(json.loads(self.config.read_text())['hooks']['PreToolUse'], doc['hooks']['PreToolUse'][1:])
 
 
 if __name__=='__main__':unittest.main()

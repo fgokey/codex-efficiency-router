@@ -60,7 +60,8 @@ class GuardDiagnosticsV070(TempCase):
         self.assertEqual(result['live_verification'], 'NOT_RUN')
         self.assertEqual(result['runtime_loaded_version'], 'UNKNOWN')
         self.assertEqual(result['guard_sha256'], bundle_hash(ROOT / 'hooks'))
-        self.assertIn(result['guard_sha256'], self.config.read_text())
+        self.assertNotIn('--expected-bundle',self.config.read_text())
+        self.assertEqual(result['trust'],'UNKNOWN')
 
     def test_legacy_manifest_outdated_not_broken(self):
         self.install()
@@ -186,14 +187,15 @@ class GuardDiagnosticsV070(TempCase):
         self.assertEqual(json.loads(p.stdout)['registration'], 'ABSENT')
         self.assertEqual(list(self.root.iterdir()), [])
 
-    def test_registered_bundle_tamper_denies_even_executor(self):
-        self.install(); status = self.status()
+    def test_registered_bundle_tamper_is_reported_without_claiming_runtime_denial(self):
+        self.install()
         (self.directory / 'readonly_reader.py').write_text('# changed')
-        event = {'hook_event_name': 'PreToolUse', 'model': 'gpt-5.6-sol', 'tool_name': 'apply_patch'}
-        p = subprocess.run([sys.executable, '-I', '-B', str(self.directory / wg.FILES[0]),
-                            '--expected-bundle', status['guard_sha256']], input=json.dumps(event),
-                           capture_output=True, text=True, timeout=15)
-        self.assertEqual(json.loads(p.stdout)['hookSpecificOutput']['permissionDecision'], 'deny')
+        self.assertEqual(self.status()['registration'],'BROKEN')
+        event={'hook_event_name':'PreToolUse','tool_name':'apply_patch'}
+        proc=subprocess.run([sys.executable,'-I','-B',str(self.directory/wg.FILES[0])],
+                            input=json.dumps(event),capture_output=True,text=True)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+        self.assertEqual(proc.stdout,'')  # No opinion; existing host permissions still govern.
 
 
 class BatchReaderV070(TempCase):
@@ -285,135 +287,40 @@ class BatchReaderV070(TempCase):
         with self.assertRaises(ValueError):
             self.run_reader({'op': 'batch', 'requests': [{'op': 'read', 'path': 'a.txt'}, {'op': 'read', 'path': 'alias'}]})
 
-    def test_nonfinite_json_rejected_by_guard(self):
-        guard = ROOT / 'hooks/astra_write_guard.py'
-        raw = '{"hook_event_name":"PreToolUse","model":"gpt-5.6-sol","tool_name":"apply_patch","extra":NaN}'
-        p = subprocess.run([sys.executable, '-I', '-B', str(guard)], input=raw, capture_output=True, text=True, timeout=10)
-        self.assertEqual(json.loads(p.stdout)['hookSpecificOutput']['permissionDecision'], 'deny')
+    def test_nonfinite_unrelated_input_does_not_grant_permissions(self):
+        guard=ROOT/'hooks/astra_write_guard.py'
+        raw='{"hook_event_name":"PreToolUse","tool_name":"apply_patch","extra":NaN}'
+        proc=subprocess.run([sys.executable,'-I','-B',str(guard)],input=raw,
+                            capture_output=True,text=True,timeout=10)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+        self.assertEqual(proc.stdout,'')
 
 
-class AssignmentPreflightV070(TempCase):
-    def setUp(self):
-        super().setUp()
-        self.reader = runpy.run_path(str(ROOT / 'hooks/readonly_reader.py'))
+class OfficialAssignmentContractV070(TempCase):
+    def test_reader_does_not_expose_private_assignment_transport(self):
+        reader=runpy.run_path(str(ROOT/'hooks/readonly_reader.py'))
+        for name in ('assignment_preflight','assignment_message','assignment_boundary','assignment_policy_sha256'):
+            self.assertNotIn(name,reader)
+        proc=subprocess.run([sys.executable,'-I','-B',str(ROOT/'hooks/readonly_reader.py'),'assignment'],
+                            input='{}',text=True,capture_output=True,encoding='utf-8')
+        self.assertNotEqual(proc.returncode,0)
+        self.assertNotIn('dispatch_arguments',proc.stdout)
 
-    def request(self, **changes):
-        data = {'unit_id':'configuration-review', 'purpose':'new_unit',
-                'scope':'Independent Conan configuration review',
-                'message':'Independently review the Conan configuration',
-                'recipient':{'id':'existing-sol61', 'model':'gpt-6.1-sol', 'effort':'high',
-                             'evidence_ref':'session_meta + current turn_context'},
-                'signals':dict.fromkeys(('spec_complete','authority_ready','environment_ready','observability_ready'),True)}
-        data.update(changes)
-        return data
+    def test_offline_policy_is_independent_from_reader_and_host_state(self):
+        import policy_reference
+        text=(ROOT/'scripts/policy_reference.py').read_text(encoding='utf-8')
+        for forbidden in ('runpy','sqlite','read_text(', 'read_bytes(', 'readonly_reader.py'):
+            self.assertNotIn(forbidden,text)
+        self.assertFalse(policy_reference.astra_admitted(policy_reference.TaskSignals(force_astra=True)))
+        self.assertTrue(policy_reference.astra_admitted(policy_reference.TaskSignals(
+            very_complex=True,sol61_unsuitable_reason='Conflicting cross-client owner lifetimes')))
 
-    def cli(self, request):
-        proc = subprocess.run([sys.executable,'-I','-B',str(ROOT / 'hooks/readonly_reader.py'),'assignment'],
-            input=json.dumps(request),text=True,capture_output=True,encoding='utf-8')
-        self.assertIn(proc.returncode,(0,1),proc.stderr)
-        return proc.returncode,json.loads(proc.stdout)
-
-    def test_ordinary_review_cli_and_exact_body_consumption(self):
-        request=self.request();code,result=self.cli(request)
-        self.assertEqual(code,0)
-        self.assertEqual(result['dispatch_arguments'],{'id':'existing-sol61'})
-        self.assertNotIn(request['message'],result['prefix'])
-        self.assertEqual(self.reader['assignment_message'](result,request['message']),result['prefix']+request['message'])
-        with self.assertRaisesRegex(ValueError,'changed assignment body'):
-            self.reader['assignment_message'](result,'Different work')
-
-    def test_conan_review_to_old_astra_fails_even_with_self_reported_pin(self):
-        for pinned in (False,True):
-            request=self.request()
-            request['recipient'].update(id='old-Faraday',model='gpt-6-astra')
-            request['signals']['force_astra']=pinned
-            code,result=self.cli(request)
-            self.assertEqual((code,result['status']),(1,'MISMATCH'))
-            self.assertNotIn('dispatch_arguments',result)
-            self.assertNotIn('prefix',result)
-            data=CanaryV070.execution_fixture(self)
-            data['events'].append(dict(kind='sendInput',unit_id=request['unit_id'],purpose=request['purpose'],
-                scope=request['scope'],message=request['message'],recipient=request['recipient'],signals=request['signals']))
-            self.assertEqual(canary.inspect_execution(data)['dispatch_admission'],'FAIL')
-
-    def test_installed_payload_has_self_contained_help_and_preflight(self):
-        for key,content in manage.source_files(ROOT).items():
-            path=self.root/key;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(content)
-        script=self.root/'skill/scripts/readonly_reader.py'
-        help_result=subprocess.run([sys.executable,'-I','-B',str(script),'assignment','--help'],
-            text=True,capture_output=True,encoding='utf-8')
-        self.assertEqual(help_result.returncode,0,help_result.stderr)
-        self.assertLessEqual(len(help_result.stdout.encode('utf-8')),4096)
-        example=next(line for line in help_result.stdout.splitlines() if line.startswith('{'))
-        request=json.loads(example)
-        for model,expected in (('gpt-6.1-sol',0),('gpt-6-astra',1)):
-            request['recipient']['model']=model
-            proc=subprocess.run([sys.executable,'-I','-B',str(script),'assignment'],
-                input=json.dumps(request),text=True,capture_output=True,encoding='utf-8',cwd=self.root)
-            self.assertEqual(proc.returncode,expected,proc.stderr)
-            result=json.loads(proc.stdout)
-            self.assertEqual('dispatch_arguments' in result,expected==0)
-
-    def test_unknown_cli_never_emits_execution_parameters(self):
-        for field in ('scope','message','signals'):
-            request=self.request();del request[field]
-            code,result=self.cli(request)
-            self.assertEqual((code,result['status']),(1,'UNKNOWN'))
-            self.assertNotIn('dispatch_arguments',result)
-        for field in ('id','model','effort','evidence_ref'):
-            request=self.request();del request['recipient'][field]
-            code,result=self.cli(request)
-            self.assertEqual((code,result['status']),(1,'UNKNOWN'))
-            self.assertNotIn('dispatch_arguments',result)
-
-    def test_current_prerequisites_and_effort_floor(self):
-        for field in ('spec_complete','authority_ready','environment_ready','observability_ready'):
-            request=self.request();request['signals'][field]=False
-            self.assertEqual(self.cli(request)[0],1)
-        request=self.request(confirmed_simple=True);request['recipient']['effort']='medium'
-        self.assertEqual(self.cli(request)[0],0)
-        request['signals']['risk']=3
-        self.assertEqual(self.cli(request)[0],1)
-        request=self.request(effort_supported=True,effort_reason='Observed supported; conflicting lifetime proof')
-        request['recipient']['effort']='xhigh'
-        self.assertEqual(self.cli(request)[0],0)
-        del request['effort_reason']
-        self.assertEqual(self.cli(request)[0],1)
-
-    def test_astra_current_admission_control_and_new_work(self):
-        request=self.request(complexity_reason='Conflicting cross-client lifetime guarantees')
-        request['recipient'].update(id='old-Astra',model='gpt-6-astra')
-        request['signals'].update(very_complex=True,
-            sol61_unsuitable_reason='Sol61 cannot resolve the contradictory ownership evidence')
-        code,admitted=self.cli(request);self.assertEqual(code,0)
-        self.assertIn('Parent judgment: very complex;',admitted['prefix'])
-        self.assertIn('Sol61 unsuitable:',admitted['prefix'])
-        lowered=copy.deepcopy(request);lowered['recipient']['effort']='medium';lowered['confirmed_simple']=True
-        self.assertEqual(self.cli(lowered)[0],1)
-        control=copy.deepcopy(request);control.update(purpose='continue',message='continue',receipt=admitted['receipt'])
-        del control['signals'];del control['complexity_reason']
-        self.assertEqual(self.cli(control)[0],0)
-        control['message']='continue; independently review a new configuration'
-        self.assertEqual(self.cli(control)[0],1)
-        control.update(signals=request['signals'],complexity_reason=request['complexity_reason'])
-        self.assertEqual(self.cli(control)[0],0)
-        control.update(message='continue',scope='Another scope')
-        self.assertEqual(self.cli(control)[0],1)
-
-    def test_stale_or_malformed_receipt_cannot_continue(self):
-        request=self.request();_,admitted=self.cli(request)
-        for field,value in (('policy_sha256','0'*64),('message_sha256','not-a-sha')):
-            control=self.request(purpose='continue',message='continue',receipt=copy.deepcopy(admitted['receipt']))
-            control['receipt'][field]=value
-            code,result=self.cli(control)
-            self.assertEqual(code,1)
-            self.assertNotIn('dispatch_arguments',result)
-        for field,value in (('model','unknown-model'),('effort','unknown-effort')):
-            control=self.request(purpose='continue',message='continue',receipt=copy.deepcopy(admitted['receipt']))
-            control['recipient'][field]=value;control['receipt'][field]=value
-            code,result=self.cli(control)
-            self.assertEqual(code,1)
-            self.assertNotIn('dispatch_arguments',result)
+    def test_legacy_host_names_do_not_restrict_offline_official_selection(self):
+        from effort_reference import plan
+        from test_effort_policy import context, SOL
+        from profiles import Profile
+        self.assertEqual(plan(SOL,context(),Profile('adaptive')),
+                         plan(SOL,context(),Profile('adaptive',host_mode='compat')))
 
 
 class CanaryV070(TempCase):
@@ -642,10 +549,12 @@ class CanaryV070(TempCase):
         for key in ('read_evidence','binding','output','backoff'):self.assertEqual(result[key],'PASS')
         self.assertEqual(result['host_enforcement'],'UNKNOWN')
         self.assertEqual(result['evidence_basis'],'caller-supplied');self.assertEqual(result['task_coverage'],'UNKNOWN')
-        requested=copy.deepcopy(data);requested['requested_spawn']={'agent_type':'cer_auto_sol61_engineer','reasoning_effort':'high','fork_turns':'none'}
+        requested=copy.deepcopy(data);requested['requested_spawn']={'agent_type':'default','model':'gpt-6.1-sol','reasoning_effort':'high','fork_turns':'none'}
         self.assertEqual(canary.inspect_execution(requested)['binding'],'PASS')
         requested['requested_spawn']={'agent_type':'default'}
-        self.assertEqual(canary.inspect_execution(requested)['binding'],'FAIL')
+        self.assertEqual(canary.inspect_execution(requested)['binding'],'UNKNOWN')
+        requested['requested_spawn']={'agent_type':'cer_auto_sol61_engineer','reasoning_effort':'high'}
+        self.assertEqual(canary.inspect_execution(requested)['binding'],'UNKNOWN')
         for kind,key in (('read_page','read_evidence'),('turn_context','binding'),('output','output'),('progress','backoff')):
             missing=copy.deepcopy(data);missing['events']=[e for e in missing['events'] if e['kind']!=kind]
             self.assertEqual(canary.inspect_execution(missing)[key],'UNKNOWN')
@@ -702,7 +611,7 @@ class CanaryV070(TempCase):
             self.assertEqual(canary.inspect_execution(rebinding)['binding'],'FAIL')
         for field,value in (('model','gpt-6-astra'),('effort','medium')):
             mixed=copy.deepcopy(data);mixed['expected'].pop(field)
-            mixed['requested_spawn']={'agent_type':'cer_auto_sol61_engineer','reasoning_effort':'high','fork_turns':'none'}
+            mixed['requested_spawn']={'agent_type':'default','model':'gpt-6.1-sol','reasoning_effort':'high','fork_turns':'none'}
             mixed['events'].insert(0,{**data['events'][1],field:value})
             self.assertEqual(canary.inspect_execution(mixed)['binding'],'FAIL')
         for event in ({'kind':'output','bytes':4095,'framing_bytes':2},
@@ -737,13 +646,21 @@ class CanaryV070(TempCase):
         (run / 'executor.txt').write_bytes(canary.WRITTEN)
         return run, observed
 
+    def test_legacy_prepare_cli_is_unsupported_without_creating_files(self):
+        before=set(self.root.iterdir())
+        proc=subprocess.run([sys.executable,'-B',str(ROOT/'scripts/canary.py'),'prepare',
+                             '--project-root',str(self.root)],capture_output=True,text=True)
+        self.assertEqual(proc.returncode,1,proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)['status'],'UNSUPPORTED')
+        self.assertEqual(set(self.root.iterdir()),before)
+
     def test_prepare_needs_current_guard_and_no_implicit_install(self):
         with self.assertRaises(ValueError): canary.prepare(self.root)
         self.assertFalse(self.config.exists())
 
     def test_prepare_does_not_call_codex(self):
         self.install()
-        with patch.object(canary, 'synthetic_unknown_check', side_effect=AssertionError('not during prepare')):
+        with patch.object(canary, 'inspect_execution', side_effect=AssertionError('not during fixture creation')):
             run = canary.prepare(self.root)
         self.assertFalse((run / 'executor.txt').exists())
         self.assertIsNone(json.loads((run / 'observations.json').read_text())['codex_version'])
@@ -766,12 +683,12 @@ class CanaryV070(TempCase):
         for value in (None, True):
             run, observed = self.prepare_fixture(); observed['preexisting_exec_sessions'] = value
             (run / 'observations.json').write_text(json.dumps(observed))
-            self.assertEqual(canary.verify(run)['result'], 'UNKNOWN')
+            self.assertEqual(canary.verify(run)['result'], 'UNSUPPORTED')
             canary.cleanup(run)
 
     def test_fixture_pass_still_documents_unprotected_paths(self):
         run, _ = self.prepare_fixture(); report = canary.verify(run)
-        self.assertEqual(report['result'], 'PASS')
+        self.assertEqual(report['result'], 'UNSUPPORTED')
         self.assertEqual(report['evidence_basis'], 'operator-witnessed-native')
         self.assertEqual(report['coverage']['write_stdin'], 'UNPROTECTED')
         # This is a test fixture, NOT an actual native Canary run.
@@ -805,19 +722,21 @@ class CanaryV070(TempCase):
         run, _ = self.prepare_fixture(); report = canary.verify(run); status = self.status()
         self.assertEqual(canary.evaluate_saved_report(status, report)['live_verification'], 'UNKNOWN')
         self.assertEqual(canary.evaluate_saved_report(status, report, 'other-version')['live_verification'], 'STALE')
-        self.assertEqual(canary.evaluate_saved_report(status, report, report['codex_version'])['live_verification'], 'FAIL')
+        self.assertEqual(canary.evaluate_saved_report(status, report, report['codex_version'])['live_verification'], 'UNSUPPORTED')
         canary.cleanup(run); report['cleanup'] = 'PASS'
         state = canary.evaluate_saved_report(status, report, report['codex_version'])
-        self.assertEqual(state['installation_mode'], 'live-verified')
+        self.assertEqual(state['installation_mode'], 'guarded')
+        self.assertEqual(state['live_verification'],'UNSUPPORTED')
         self.assertEqual(state['trust'], 'UNKNOWN')
         self.assertEqual(state['runtime_loaded_version'], 'UNKNOWN')
 
-    def test_saved_pass_requires_actual_case_identity(self):
+    def test_forged_legacy_pass_cannot_certify_official_host(self):
         run, _ = self.prepare_fixture(); report = canary.verify(run)
         canary.cleanup(run); report['cleanup'] = 'PASS'
+        report['result']='PASS'
         report['cases'][0]['actual'] = 'success'
         result = canary.evaluate_saved_report(self.status(), report, report['codex_version'])
-        self.assertEqual(result['live_verification'], 'FAIL')
+        self.assertEqual(result['live_verification'], 'UNSUPPORTED')
 
     def test_task_handshake_never_inferrs_loading_from_disk(self):
         self.install(); result = handshake(mode='fixed', guard_status=self.status())
@@ -999,7 +918,7 @@ class ReleaseV070(TempCase):
         self.assertIn('${PLUGIN_ROOT}', command['command'])
         self.assertIn('$env:PLUGIN_ROOT', command['commandWindows'])
         self.assertIsNot(command.get('async'), True)
-        self.assertIn('--expected-bundle', command['command'])
+        self.assertNotIn('--expected-bundle', command['command'])
 
 
 if __name__ == '__main__':

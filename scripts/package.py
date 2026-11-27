@@ -17,7 +17,7 @@ EXPECTED = {
     "luna-worker.toml": ("luna_worker", "gpt-6-luna", "high"),
     "terra-executor.toml": ("terra_executor", "gpt-5.6-terra", "medium"),
     # Retain the owned filename for safe upgrades, not an older Sol model choice.
-    "sol-engineer.toml": ("sol_engineer", "gpt-6.1-sol", "medium"),
+    "sol-engineer.toml": ("sol_engineer", "gpt-6.1-sol", "high"),
     "sol61-engineer.toml": ("sol61_engineer", "gpt-6.1-sol", "high"),
     "astra-architect.toml": ("astra_architect", "gpt-6-astra", "high"),
 }

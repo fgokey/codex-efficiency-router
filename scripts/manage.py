@@ -194,9 +194,7 @@ def load_manifest(skill: Path, agents: Path) -> dict[str, str]:
     data = json.loads(raw)
     if not isinstance(data, dict) or data.get("owner") != PROJECT or data.get("schema") != 1 or not isinstance(data.get("files"), dict):
         raise ValueError("invalid ownership manifest")
-    profile = from_manifest(data)  # Validate persisted mode before any lifecycle operation.
-    if profile.host_mode == 'compat' and set(data['files']) - required_ownership(profile):
-        raise ValueError('compat manifest cannot own roles, defaults or full-only files')
+    from_manifest(data)  # Validate persisted mode before any lifecycle operation.
     for key, value in data["files"].items():
         target(key, skill, agents)
         if key in (f"skill/{MANIFEST}", CONFIG_KEY) or not isinstance(value, str) or len(value) != 64:
@@ -214,15 +212,11 @@ def installed_profile(skill: Path, agents: Path) -> Profile:
 
 
 def required_ownership(profile: Profile) -> set[str]:
-    if profile.host_mode == 'compat':
-        return {'skill/' + name for name in ('SKILL.md', 'agents/openai.yaml',
-                'scripts/readonly_reader.py')}
     required = {'skill/' + name for name in ('SKILL.md', 'agents/openai.yaml', 'cer.ps1',
                 'scripts/readonly_reader.py', 'references/dispatch.md', 'references/effort.md',
                 'references/quality.md', 'references/routing.md')}
-    if profile.host_mode == 'full':
-        required.update('agents/' + name for name in
-                        (MANAGED_AGENT_FILES if profile.mode == 'auto' else AGENT_FILES))
+    required.update('agents/' + name for name in
+                    (MANAGED_AGENT_FILES if profile.mode == 'auto' else AGENT_FILES))
     return required
 
 
@@ -361,13 +355,6 @@ def install(root: Path, scope: str, project_root: Path | None, dry_run: bool = F
         owned = load_manifest(skill, agents)
         previous = installed_profile(skill, agents) if manifest_exists else None
         profile = select_profile(previous, mode, allow_low, host_mode)
-        if profile.host_mode == 'compat':
-            if previous is not None and previous.host_mode == 'full':
-                raise ValueError('full installation must be explicitly uninstalled/restored before compat; existing protection is preserved')
-            if set_subagent_defaults:
-                raise ValueError('compat cannot set model defaults')
-            if adopt_v01:
-                raise ValueError('compat cannot adopt a legacy full installation; reconcile it explicitly first')
         if previous is not None and previous.legacy and mode is None:
             print(f"migration: legacy {previous.mode} -> auto; existing managed bytes will be backed up")
         payload = render_payload(canonical, profile)
@@ -384,7 +371,7 @@ def install(root: Path, scope: str, project_root: Path | None, dry_run: bool = F
         changes = {key: None for key in owned if key not in payload}
         changes.update(payload)
         defaults = installed_defaults(skill, agents, allow_legacy=True)
-        if profile.host_mode == 'full' and (set_subagent_defaults or defaults is not None):
+        if set_subagent_defaults or defaults is not None:
             config, defaults = subagent_defaults(read_bytes(target(CONFIG_KEY, skill, agents)), defaults, migrate=True)
             changes[CONFIG_KEY] = config
         from release_identity import source_identity, sha, canonical as canonical_json
@@ -420,7 +407,16 @@ def uninstall(scope: str, project_root: Path | None, dry_run: bool = False, forc
             print("no managed installation found; nothing removed")
             return
         owned = load_manifest(skill, agents)
-        for key in required_ownership(installed_profile(skill, agents)) - owned.keys():
+        manifest = json.loads(read_bytes(skill / MANIFEST))
+        required = required_ownership(from_manifest(manifest))
+        legacy_compat_files = {'skill/SKILL.md', 'skill/agents/openai.yaml', 'skill/scripts/readonly_reader.py'}
+        # Both generations used schema 3; only the old Skill carried this host marker.
+        if (manifest.get('profile_schema') == 3 and manifest.get('host_mode') == 'compat'
+                and manifest.get('allow_low') is False and 'subagent_defaults' not in manifest
+                and set(owned) == legacy_compat_files
+                and b'\nHost mode: compat.\n' in (read_bytes(skill / 'SKILL.md') or b'')):
+            required = legacy_compat_files
+        for key in required - owned.keys():
             if target(key, skill, agents).exists():
                 raise ValueError(f'incomplete ownership manifest; unowned standard path preserved: {key}')
         for key, expected in owned.items():
