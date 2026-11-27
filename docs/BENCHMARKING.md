@@ -147,3 +147,15 @@ The compact role flow used 36.1% fewer child input+output tokens than redundant 
 Shared accounting was not omitted: the observed parent/reviewer/implementation-and-trials window was 06:44:03.662Z through the latest parent usage event at 06:51:52.206Z. Root cumulative input start/end: 2025277370 / 2033262671; cached start/end: 1987678848 / 1995648000; output start/end: 4580688 / 4598593. Parent delta: input7985301, cached7969152, output17905. Owned child deltas in that same window, including the independent reviewer and concurrent migration rework: input5269616, cached5218816, output17389. Combined observed window: input13254917, cached13187968, output35294, total13290211; uncached input66949. This mixed window includes integration work and cannot be allocated fairly to individual variants or called the final whole-project total. Large retained parent/reviewer contexts dominate it; child-only reductions are not whole-chain savings.
 
 Both arms retained the official host, managed hooks=true and other plugins. Baseline explicitly omitted the Router workflow; it was not a fully disabled-plugin host. No administrator policy was bypassed. Token observations are native recorded counters, not an invoice, subscription quota measure or universal performance result. No standalone experiment ledger/service is required.
+
+## CEF build-recovery guidance check (2026-11-27)
+
+Three fresh official Sol61/high native tasks prepared, but never executed, a recovery command from the same existing CEF task index and three historical build logs. All recovered the four required environment variables and five targets, retained the failure history and labeled runtime results unknown. The parent checked the cause, successful-build evidence and required tool/SDK paths. This exercises read-only recovery preparation, not compilation, a production-task completion benchmark or all-plugin-off control.
+
+| Guidance | Native start/end UTC | Seconds | Input | Cached subset | Output | Total | Tool rounds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous | 08:18:15.774 / 08:19:51.379 | 95.605 | 221051 | 171520 | 3785 | 224836 | 4 |
+| Initial candidate | 08:18:30.988 / 08:20:29.273 | 118.285 | 275953 | 207232 | 4623 | 280576 | 5 |
+| Candidate limited to required roots | 08:22:04.774 / 08:24:29.305 | 144.531 | 327734 | 295680 | 5006 | 332740 | 6 |
+
+Fresh counters start at zero; final cumulative values are counted once. Cached input is included in input. These child-only observations exclude parent and review overhead, have no randomized/cache-matched repetitions and show no speed or Token gain. Both candidates overchecked generated environment paths. Consequently the final wording removes mandatory rechecking: reuse verified evidence and check changed or missing dependencies only. That final wording has contract tests and independent review, but no further native performance measurement; do not claim that its efficiency is proven. Ordinary new-unit handoffs and bounded reads remain workflow requirements, not host enforcement.

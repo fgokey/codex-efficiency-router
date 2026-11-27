@@ -164,6 +164,25 @@ class DocumentedContractTests(unittest.TestCase):
                       'one native event wait', 'never start another wait cell',
                       'No polling, repeated progress requests or unchanged checklists', file='references/dispatch.md')
 
+    def test_build_resume_recovers_complete_environment_before_retry(self):
+        self.requires('Before a build/resume, locate the last successful command',
+                      'toolchain/SDK/environment', 'Reuse verified environment evidence',
+                      'check only changed or missing dependencies, together',
+                      'If unavailable or stale, diagnose the first failure before retrying',
+                      'do not guess environment variables one at a time', file='references/quality.md')
+
+    def test_fresh_independent_units_preserve_same_chain_rework_and_history(self):
+        self.requires('within one unit', 'independent new unit with little reusable context',
+                      'fresh no-history child with a compact handoff',
+                      'Same-chain rework stays with its owner',
+                      'preserve attempts and open findings across handoffs', file='references/dispatch.md')
+
+    def test_targeted_reads_keep_complete_changed_hunk_and_failure_path_review(self):
+        self.requires('locate symbols/changed hunks first',
+                      'relevant ranges and adjacent failure paths',
+                      'Review every changed hunk; split large diffs',
+                      'Recover only missing relevant ranges after truncation', file='references/quality.md')
+
     def test_final_reconciliation_and_q_and_a_do_not_need_stop_loop(self):
         self.requires('original user goal, accepted scope, all required items and current authority',
                       'COMPLETE: each requirement has evidence', 'finish unaffected work',

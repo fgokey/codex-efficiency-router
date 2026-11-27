@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased build recovery and context scope
+
+- Reuse the last successful build command and verified toolchain/SDK environment; check only changed or missing dependencies and diagnose stale evidence before retrying.
+- Keep same-chain rework with its owner; use a compact no-history handoff for independent units with little reusable context, preserving findings and attempts.
+- Locate symbols and changed hunks before reading; retain every changed hunk and adjacent failure-path review. No host, Hook, model or permission change.
+
 ## Unreleased official-host workflow migration
 
 - Official Codex roles/defaults provide Sol61/high engineering and review; parent model and existing permissions stay unchanged.
